@@ -54,7 +54,9 @@ processed_data/
 scripts/aws_secret_arns.sh
 
 # Streamlit / app temp state
-.streamlit/
+# config.toml is needed by the Docker builds, so it is committed.
+.streamlit/secrets.toml
+.streamlit/cache/
 
 # Jupyter
 .ipynb_checkpoints/

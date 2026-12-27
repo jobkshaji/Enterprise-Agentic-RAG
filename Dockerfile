@@ -20,7 +20,6 @@ RUN python3 -c "import tomllib,subprocess; deps=tomllib.load(open('pyproject.tom
 # Layer: copy source — only invalidates on code changes, not dep changes.
 COPY app/ ./app/
 COPY ui/ ./ui/
-COPY .streamlit/ .streamlit/
 
 # Expose the port documented in the task definitions and health checks.
 EXPOSE 8080
