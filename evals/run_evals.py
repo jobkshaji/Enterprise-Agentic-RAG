@@ -25,7 +25,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dotenv import load_dotenv
 
-load_dotenv()
+ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+load_dotenv(ENV_PATH)
 logfire.configure(token=os.getenv("LOGFIRE_TOKEN"), service_name="evals")
 
 from evals.guardrails_eval import compute_guardrails_metrics, run_guardrails_eval

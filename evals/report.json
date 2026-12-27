@@ -385,5 +385,14 @@
     "accuracy": 0.833,
     "total": 6,
     "correct": 5
-  }
+  },
+  "ragas_metrics": {
+    "faithfulness": 0.026,
+    "answer_relevancy": 0.53,
+    "context_precision": 0.346,
+    "context_recall": 0.244,
+    "answer_correctness": 0.314,
+    "tool_correctness": 0.692
+  },
+  "ragas_scored_samples": 13
 }

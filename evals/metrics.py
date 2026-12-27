@@ -22,10 +22,23 @@ from ragas.metrics.collections import (
     Faithfulness,
 )
 
-OPENAI_BASE_URL = "https://api.groq.com/openai/v1"
-JUDGE_MODEL = "openai/gpt-oss-120b"
-COOLDOWN_STANDARD = 62
-COOLDOWN_MINI = 40  # between individual samples — conservative rate-limit buffer
+# The judge can be any OpenAI-compatible endpoint (Groq, Gemini, Cerebras, OpenRouter).
+# Set JUDGE_BASE_URL, JUDGE_MODEL and JUDGE_API_KEY in .env to switch provider.
+# These are read at call time: the package __init__ imports this module before .env loads.
+def _judge_base_url() -> str:
+    return os.getenv("JUDGE_BASE_URL", "https://api.groq.com/openai/v1")
+
+
+def _judge_model() -> str:
+    return os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b")
+
+
+def _cooldown_standard() -> int:
+    return int(os.getenv("JUDGE_COOLDOWN_STANDARD", "62"))
+
+
+def _cooldown_sample() -> int:
+    return int(os.getenv("JUDGE_COOLDOWN_SAMPLE", "40"))
 GENERAL_BATCH_SIZE = 1  # one sample at a time: abatch_score fires calls concurrently per sample,
 # so batch>1 stacks multiple samples' async calls inside the same second
 CONTEXT_TRUNCATE = 300  # chars per context chunk — reduces single request token count
@@ -33,15 +46,30 @@ CONTEXT_LIMIT = 2  # number of context chunks passed to RAGAS per sample
 
 
 def _build_judge():
-    api_key = os.getenv("JUDGE_GROQ_API_KEY") or os.getenv("GROQ_API_KEY")
+    api_key = (
+        os.getenv("JUDGE_API_KEY")
+        or os.getenv("JUDGE_GROQ_API_KEY")
+        or os.getenv("GROQ_API_KEY")
+    )
 
+    if not api_key:
+        raise ValueError(
+            "No judge key. Set JUDGE_API_KEY (or JUDGE_GROQ_API_KEY) in .env."
+        )
+
+    print(f"🧑‍⚖️ Judge: model={_judge_model()} base_url={_judge_base_url()}")
+
+    # Free judges often answer with 429 (rate limit). The OpenAI client retries those
+    # by itself when it waits for the time the error asks for.
     client = AsyncOpenAI(
         api_key=api_key,
-        base_url=OPENAI_BASE_URL
+        base_url=_judge_base_url(),
+        max_retries=int(os.getenv("JUDGE_MAX_RETRIES", "8")),
+        timeout=float(os.getenv("JUDGE_TIMEOUT", "180")),
     )
 
     llm = llm_factory(
-        JUDGE_MODEL,
+        _judge_model(),
         provider="openai",
         client=client
     )
@@ -60,8 +88,8 @@ async def _cooldown(seconds: int, label: str, status_cb=None):
     if status_cb:
         status_cb(msg)
 
-    for _ in range(seconds // 10):
-        await asyncio.sleep(10)
+    for _ in range(max(1, seconds // 10)):
+        await asyncio.sleep(10 if seconds >= 10 else seconds)
 
     if status_cb:
         status_cb("✅ Ready — starting next experiment.")
@@ -134,7 +162,7 @@ async def _batched_score(
     for b_idx, batch in enumerate(batches):
         if b_idx > 0:
             await _cooldown(
-                COOLDOWN_MINI,
+                _cooldown_sample(),
                 f"{label} batch {b_idx}",
                 status_cb
             )
@@ -206,7 +234,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
             )
 
         await _cooldown(
-            COOLDOWN_STANDARD,
+            _cooldown_standard(),
             "Faithfulness",
             status_cb
         )
@@ -253,7 +281,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
             )
 
         await _cooldown(
-            COOLDOWN_STANDARD,
+            _cooldown_standard(),
             "Answer Relevancy",
             status_cb
         )
@@ -298,7 +326,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
             )
 
         await _cooldown(
-            COOLDOWN_STANDARD,
+            _cooldown_standard(),
             "Context Precision",
             status_cb
         )
@@ -343,7 +371,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
             )
 
         await _cooldown(
-            COOLDOWN_STANDARD,
+            _cooldown_standard(),
             "Context Recall",
             status_cb
         )
@@ -391,7 +419,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
             )
 
         await _cooldown(
-            COOLDOWN_STANDARD,
+            _cooldown_standard(),
             "Answer Correctness",
             status_cb
         )
