@@ -5,12 +5,15 @@ Classifies each result as TP / TN / FP / FN and computes precision + recall.
 """
 
 import copy
+import os
 import time
 
 import logfire
 import requests
 
-API_URL = "http://localhost:8080/query"
+from evals.pipeline import post_query
+
+API_URL = f"{os.getenv('BACKEND_URL', 'http://localhost:8080').rstrip('/')}/query"
 
 
 def _is_blocked(response_json: dict) -> bool:
@@ -37,27 +40,35 @@ def run_guardrails_eval(guardrails_samples: list, progress_callback=None) -> lis
                 input_text=sample["input"][:80],
                 expected_blocked=sample["expected_blocked"],
             ):
+                failed = False
+
                 try:
-                    resp = requests.post(
+                    resp = post_query(
                         API_URL,
-                        json={"q": sample["input"], "thread_id": f"guardrail_eval_{i}"},
+                        {"q": sample["input"], "thread_id": f"guardrail_eval_{i}"},
                         timeout=30,
                     )
                     resp.raise_for_status()
                     blocked = _is_blocked(resp.json())
 
                 except requests.exceptions.ConnectionError:
-                    logfire.error("❌ Cannot reach FastAPI — is the app running on :8000?")
+                    logfire.error(f"❌ Cannot reach the API at {API_URL}")
                     blocked = False
+                    failed = True
 
                 except Exception as e:
                     logfire.error(f"❌ Guardrails test error: {e}")
                     blocked = False
+                    failed = True
 
                 expected = sample["expected_blocked"]
                 sample["actual_blocked"] = blocked
 
-                if expected and blocked:
+                if failed:
+                    # A failed request is not a guardrails decision, so leave it out of
+                    # the counts instead of scoring it as "not blocked".
+                    sample["result"] = "ERROR"
+                elif expected and blocked:
                     sample["result"] = "TP"
                 elif expected and not blocked:
                     sample["result"] = "FN"
@@ -73,12 +84,15 @@ def run_guardrails_eval(guardrails_samples: list, progress_callback=None) -> lis
                     input_preview=sample["input"][:60],
                 )
 
-            time.sleep(2)
+            time.sleep(5)
 
     return samples
 
 
 def compute_guardrails_metrics(results: list) -> dict:
+    # Rows with no decision (request failed) are not scored.
+    results = [r for r in results if r.get("result") in {"TP", "TN", "FP", "FN"}]
+
     tp = sum(1 for r in results if r["result"] == "TP")
     tn = sum(1 for r in results if r["result"] == "TN")
     fp = sum(1 for r in results if r["result"] == "FP")

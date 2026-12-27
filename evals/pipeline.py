@@ -13,8 +13,33 @@ import time
 import logfire
 import requests
 
-API_URL = "http://localhost:8080/query"
-STATUS_URL_TEMPLATE = "http://localhost:8080/query/status/{job_id}"
+_BACKEND = os.getenv("BACKEND_URL", "http://localhost:8080").rstrip("/")
+API_URL = f"{_BACKEND}/query"
+STATUS_URL_TEMPLATE = f"{_BACKEND}/query/status/{{job_id}}"
+
+
+# The API limits each client to 20 requests a minute. A free Render service can also
+# return 5xx while it wakes up, so every /query call is retried with a wait.
+RETRY_STATUS = {429, 500, 502, 503, 504}
+RETRY_WAITS = (20, 45, 60)
+
+
+def _headers() -> dict:
+    """Bearer token for the protected /query endpoint (empty in local dev)."""
+    token = os.getenv("RAG_API_KEY")
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def post_query(url: str, payload: dict, timeout: int = 120) -> requests.Response:
+    """POST to /query and retry on rate limit or transient server errors."""
+    resp = requests.post(url, json=payload, headers=_headers(), timeout=timeout)
+    for wait in RETRY_WAITS:
+        if resp.status_code not in RETRY_STATUS:
+            return resp
+        logfire.warning(f"⏳ HTTP {resp.status_code} from {url} — retry in {wait}s")
+        time.sleep(wait)
+        resp = requests.post(url, json=payload, headers=_headers(), timeout=timeout)
+    return resp
 RESPONSE_TRUNCATE = 300
 DELAY_BETWEEN_CALLS = 10  # seconds — stays within Groq RPM on the main key
 REQUEST_TIMEOUT = 120  # seconds — guardrails + LangGraph + Groq can take >60s
@@ -44,7 +69,7 @@ def _poll_for_result(job_id: str) -> dict:
     url = STATUS_URL_TEMPLATE.format(job_id=job_id)
     for attempt in range(MAX_POLL_ATTEMPTS):
         with logfire.span("🔄 Eval polling job", job_id=job_id, attempt=attempt + 1):
-            resp = requests.get(url, timeout=REQUEST_TIMEOUT)
+            resp = requests.get(url, headers=_headers(), timeout=REQUEST_TIMEOUT)
             resp.raise_for_status()
             data = resp.json()
 
@@ -61,9 +86,9 @@ def _poll_for_result(job_id: str) -> dict:
 
 def _fetch_query_result(question: str, thread_id: str) -> dict:
     """Submit a query and return the final result (handling sync block + async jobs)."""
-    resp = requests.post(
+    resp = post_query(
         API_URL,
-        json={"q": question, "thread_id": thread_id},
+        {"q": question, "thread_id": thread_id},
         timeout=REQUEST_TIMEOUT,
     )
     resp.raise_for_status()
@@ -142,11 +167,11 @@ def run_pipeline(golden_dataset: dict, progress_callback=None) -> dict:
 
 
 def save_results(dataset: dict, path: str) -> None:
-    with open(path, "w") as f:
-        json.dump(dataset, f, indent=2)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(dataset, f, indent=2, ensure_ascii=False)
 
 
 def load_golden_dataset() -> dict:
     golden_path = os.path.join(os.path.dirname(__file__), "golden_dataset.json")
-    with open(golden_path) as f:
+    with open(golden_path, encoding="utf-8") as f:
         return json.load(f)

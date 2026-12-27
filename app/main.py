@@ -22,6 +22,7 @@ logfire.configure(
 # Now safe to import app modules - logfire is already active
 import time
 import uuid
+from functools import lru_cache
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -110,11 +111,24 @@ def _get_limiter_rule(times: int, seconds: int) -> str:
     return f"{times}/{seconds}second"
 
 
+@lru_cache(maxsize=16)
+def _parse_limit(rule: str):
+    """Parse a limit string such as '20/1minute' once and reuse it."""
+    from limits import parse
+
+    return parse(rule)
+
+
 class _AppLimiter:
     """
     Thin wrapper around the Limiter instance that is initialized at startup.
     Allows routes to be decorated at import time while the real limiter
     (Redis-backed or in-memory) is configured in startup_event.
+
+    The limit is checked with the limiter's storage strategy directly. Do not
+    rebuild `limiter.limit(...)(func)` per request: slowapi registers every new
+    decorator on the route, so one request would count many hits and clients
+    would get 429 after a few calls.
     """
 
     def limit(self, rule_or_callable):
@@ -128,9 +142,24 @@ class _AppLimiter:
                     return func(*args, **kwargs)
 
                 rule = rule_or_callable() if callable(rule_or_callable) else rule_or_callable
-                # Build the slowapi wrapper at request time so the limiter
-                # instance and storage backend are always current.
-                return limiter.limit(rule)(func)(*args, **kwargs)
+                from slowapi.util import get_remote_address
+
+                request = next((a for a in args if isinstance(a, Request)), None) or kwargs.get("request")
+                # slowapi keeps the key function as `_key_func`; the public name has
+                # changed between versions, so accept both.
+                key_func = getattr(limiter, "key_func", None) or getattr(limiter, "_key_func", None)
+                key = key_func(request) if request is not None and key_func else get_remote_address(request)
+
+
+                if not limiter.limiter.hit(_parse_limit(rule), key):
+                    logfire.warning(f"🚦 Rate limit hit for {key}: {rule}")
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail=rule,
+                        headers={"Retry-After": "60"},
+                    )
+
+                return func(*args, **kwargs)
 
             return wrapper
 

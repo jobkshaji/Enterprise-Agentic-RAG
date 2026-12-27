@@ -7,12 +7,16 @@ runs guardrails tests, and writes a JSON report to evals/report.json.
 Usage:
     python -m evals.run_evals
 
-Requires the FastAPI backend to be running on localhost:8000 (or BACKEND_URL).
+Uses `BACKEND_URL` (default `http://localhost:8080`) and sends `RAG_API_KEY` as a bearer
+token when it is set, so it can also run against the live Render API.
+
+The saved `evals/report.json` is committed and shown on the UI page "Evaluation".
 """
 
 import json
 import os
 import sys
+from datetime import datetime, timezone
 
 import logfire
 
@@ -51,14 +55,15 @@ def main() -> dict:
     guardrails_metrics = compute_guardrails_metrics(guardrails_results)
 
     report = {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "rag_samples": enriched["rag_samples"],
         "guardrails_results": guardrails_results,
         "guardrails_metrics": guardrails_metrics,
     }
 
     report_path = os.path.join(os.path.dirname(__file__), "report.json")
-    with open(report_path, "w") as f:
-        json.dump(report, f, indent=2)
+    with open(report_path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
 
     print(f"\n✅ Report saved to {report_path}")
     print(

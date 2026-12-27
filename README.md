@@ -198,6 +198,21 @@ Run in two phases: **Phase 1** collects live responses from the running API; **P
 
 **Score thresholds:** 🟢 ≥ 0.75 ship it · 🟡 0.50–0.75 investigate · 🔴 < 0.50 fix before shipping.
 
+**Public results page.** The chat UI has a second page, **Evaluation** (`ui/pages/1_Evaluation.py`).
+It reads the committed `evals/report.json` and shows the tool routing score, the guardrails
+precision/recall/accuracy, every question with its answer and sources, and every guardrails case.
+It needs no keys and makes no LLM calls, so visitors can read it on the free plan.
+
+Refresh it with:
+
+```powershell
+.venv/Scripts/python.exe -m evals.run_evals
+```
+
+The runner reads `BACKEND_URL` (default `http://localhost:8080`), and sends `RAG_API_KEY` as a bearer
+token when it is set. A full run costs about 60 Groq requests, and the free Groq plan allows 100 per
+day, so do not run it twice in one day.
+
 ---
 
 ## 🕵️ Observability
