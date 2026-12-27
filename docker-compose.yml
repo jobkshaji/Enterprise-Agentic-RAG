@@ -1,14 +1,4 @@
 services:
-  qdrant:
-    image: qdrant/qdrant:latest
-    ports:
-      - "6333:6333"
-      - "6334:6334"
-    volumes:
-      - qdrant-data:/qdrant/storage
-    environment:
-      QDRANT__SERVICE__GRPC_PORT: 6334
-
   api:
     build:
       context: .
@@ -16,17 +6,13 @@ services:
     ports:
       - "8000:8080"
     environment:
-      # By default the app reads QDRANT_URL / QDRANT_API_KEY from the .env file.
-      # Set these explicitly here only when you want to override the .env values
-      # (e.g. to point at the local qdrant service above).
-      QDRANT_COLLECTION: enterprise_rag
+      # Vectors live in the Neon pgvector table, not in a local Qdrant.
+      VECTOR_TABLE: enterprise_rag
       RATE_LIMIT_PER_MINUTE: "60"
       RAG_API_KEY: ""
       LOGFIRE_IGNORE_NO_CONFIG: "1"
     env_file:
       - .env
-    depends_on:
-      - qdrant
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
 
   ui:
@@ -46,5 +32,3 @@ services:
       - api
     command: ["streamlit", "run", "ui/app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
 
-volumes:
-  qdrant-data:

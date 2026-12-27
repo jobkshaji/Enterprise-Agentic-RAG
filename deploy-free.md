@@ -60,60 +60,74 @@ git push
 
 ## Step 3: Deploy the API on Railway
 
-1. Go to `https://railway.com` and sign in with GitHub. No card is needed for the free plan.
-2. **New Project → Deploy from GitHub repo** → pick your repo.
-3. Open the service → **Settings**:
-   - **Build → Dockerfile Path:** `Dockerfile`
-   - **Networking → Public Networking:** click **Generate Domain**. Copy the URL.
-4. **Variables:** add every key below. Copy the values from your `.env`.
+Install the CLI once, then sign in. No card is needed for the free plan.
 
-```
-GROQ_API_KEY
-GROQ_FALLBACK_API_KEY
-JUDGE_GROQ_API_KEY
-LLM_MODEL=openai/gpt-oss-120b
-VECTOR_TABLE=enterprise_rag
-NEON_DB_URL
-UPSTASH_REDIS_REST_URL
-UPSTASH_REDIS_REST_TOKEN
-JINA_API_KEY
-RAG_API_KEY           # pick a strong secret; the UI sends it as a bearer token
-RATE_LIMIT_PER_MINUTE=20
-LOGFIRE_TOKEN
-LOGFIRE_BASE_URL=https://logfire-us.pydantic.dev
-LANGSMITH_API_KEY
-LANGSMITH_PROJECT=rag_scale_test
-LOGFIRE_IGNORE_NO_CONFIG=1
+```bash
+npm install -g @railway/cli
+railway login
 ```
 
-Do not set `STRICT_STARTUP=1`. If one check fails, the container will stop.
+Create the project and the API service:
 
-5. Open `https://<api-domain>/health`. It must return `{"status":"ok"}`.
-   Then open `https://<api-domain>/ready`. It should say `"status":"ready"`.
+```bash
+railway init --name enterprise-rag
+railway add --service api
+```
+
+Set the API variables. `RAILWAY_DOCKERFILE_PATH` tells Railway to use the root `Dockerfile`.
+The build context stays the repo root, so the UI image and the API image can share one repo.
+
+```bash
+railway variable set -s api --skip-deploys "RAILWAY_DOCKERFILE_PATH=Dockerfile" "NEON_DB_URL=<from .env>" "UPSTASH_REDIS_REST_URL=<from .env>" "UPSTASH_REDIS_REST_TOKEN=<from .env>" "JINA_API_KEY=<from .env>" "GROQ_API_KEY=<from .env>" "GROQ_FALLBACK_API_KEY=<from .env>" "LLM_MODEL=openai/gpt-oss-120b" "VECTOR_TABLE=enterprise_rag" "RAG_API_KEY=<pick a strong secret>" "RATE_LIMIT_PER_MINUTE=20" "LOGFIRE_TOKEN=<from .env>" "LANGSMITH_API_KEY=<from .env>" "LANGSMITH_PROJECT=rag_scale_test"
+```
+
+Do not set `STRICT_STARTUP=1`. Do not set `JUDGE_GROQ_API_KEY` — only the evals use it.
+Do not set `LOGFIRE_BASE_URL` — the app picks the EU or US endpoint from the token.
+
+Deploy, then make a public domain:
+
+```bash
+railway up -s api
+railway domain -s api
+```
+
+Open the domain, then check:
+
+```bash
+curl https://<api-domain>/health
+curl https://<api-domain>/ready
+```
+
+`/health` must return `{"status":"ok"}`. `/ready` should say `"status":"ready"`.
+The first request after a sleep can take 20 to 60 seconds. Send it twice.
 
 ## Step 4: Deploy the UI on Railway
 
-1. In the same project: **New → GitHub repo** → the same repo again.
-2. **Settings → Build → Dockerfile Path:** `ui/Dockerfile`.
-3. **Networking → Generate Domain.**
-4. **Variables:**
-   ```
-   BACKEND_URL=https://<api-domain from step 3>
-   RAG_API_KEY=<same value as on the API>
-   LOGFIRE_TOKEN
-   ```
-5. Open the UI domain. Ask a technical question and check that sources appear.
+Same repo, second service, different Dockerfile:
+
+```bash
+railway add --service ui
+railway variable set -s ui --skip-deploys "RAILWAY_DOCKERFILE_PATH=ui/Dockerfile" "BACKEND_URL=https://<api-domain from step 3>" "RAG_API_KEY=<same value as on the API>" "LOGFIRE_TOKEN=<from .env>"
+railway up -s ui
+railway domain -s ui
+```
+
+Open the UI domain and ask a technical question. Sources must appear under the answer.
+Streamlit binds to `$PORT`, so Railway passes traffic through without extra settings.
 
 ## Step 5: Load the documents into the vector table
 
-The table is empty until you run ingestion. Run it from your PC; it writes to the same Neon database:
+The table is not empty. It already holds 3,340 chunks from 88 files in `DATA/`, loaded from this PC.
+The API in the cloud reads the same Neon table, so nothing more is needed.
+
+Only reload if you change the documents. This command resumes and adds new files only:
 
 ```bash
-.venv/Scripts/python.exe -m app.ingestion.processor DATA --wipe
+.venv/Scripts/python.exe -m app.ingestion.processor DATA --skip-existing
 ```
 
-This reads `DATA/`, makes 1500-character chunks, embeds them with Jina, and writes them to the
-`enterprise_rag` table. The API reads the same table, so no restart is needed.
+Use `--wipe` instead of `--skip-existing` to clear the table and start again. That costs Jina calls
+and takes about 25 minutes for the full set.
 
 ## Step 6: CI on GitHub Actions
 
