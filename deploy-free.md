@@ -1,5 +1,13 @@
 # Free deployment guide (no AWS, no card)
 
+**Live now:**
+
+| Service | URL |
+|---|---|
+| Chat UI | `https://enterprise-rag-ui-yu17.onrender.com` |
+| API | `https://enterprise-rag-api-fuhs.onrender.com` |
+| API docs | `https://enterprise-rag-api-fuhs.onrender.com/docs` |
+
 Every service below has a free tier and none of them needs a card.
 Qdrant Cloud asks for payment details, so vectors live in Neon Postgres with the `pgvector`
 extension. Neon is already in use for memory.
@@ -105,7 +113,10 @@ Send it twice.
 
 ## Step 5: Check the UI
 
-Open the UI URL. Ask "What does a Kubernetes CronJob do?". Sources must appear under the answer.
+Open `https://enterprise-rag-ui-yu17.onrender.com` and ask "What does a Kubernetes CronJob do?".
+The answer must show sources under it. If the page says the backend is offline, check
+`BACKEND_URL` on the UI service. It must be `https://enterprise-rag-api-fuhs.onrender.com`, with no
+slash at the end. `RAG_API_KEY` on the UI must match the API.
 If the page times out, the API was asleep. Send the question again.
 
 ## Step 6: Load the documents into the vector table

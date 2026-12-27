@@ -1,15 +1,22 @@
 # 🛡️ Aegis RAG
 ### Enterprise Agentic Retrieval Platform
 
-### 🚀 Production Deployment
+### 🚀 Live Demo (free tier, no card)
 
-> Previously deployed on AWS using ECS Fargate, Amazon ECR, Application Load Balancer, Secrets Manager, and CloudWatch.
->
-> The cloud deployment is currently offline to avoid ongoing infrastructure costs. The application can be redeployed using the AWS deployment scripts.
+| Service | URL |
+|---|---|
+| **Chat UI** (Streamlit) | <https://enterprise-rag-ui-yu17.onrender.com> |
+| **API** (FastAPI) | <https://enterprise-rag-api-fuhs.onrender.com> |
+| **API docs** (Swagger) | <https://enterprise-rag-api-fuhs.onrender.com/docs> |
+| **API health** | <https://enterprise-rag-api-fuhs.onrender.com/health> |
+
+> Deployed on **Render** free web services. A free service sleeps after 15 idle minutes, so the
+> first request can take up to a minute to wake it. Send the question again if the UI shows a
+> timeout. The earlier AWS stack (ECS Fargate, ECR, ALB) is retired.
 
 > *Aegis — the shield. A RAG system that doesn't just answer questions, it guards, routes, reranks, and proves its own correctness.*
 
-A production-grade, state-of-the-art **Agentic RAG** system built for speed, scalability, safety, and deep observability. Aegis RAG combines a **LangGraph** reasoning core, a fully local reranking layer, an enterprise **guardrails** gate, a resilient **LLM gateway**, and a rigorous **evaluation pipeline** — all running on a cloud-agnostic, mostly local-first stack.
+A production-grade, state-of-the-art **Agentic RAG** system built for speed, scalability, safety, and deep observability. Aegis RAG combines a **LangGraph** reasoning core, a Jina reranking layer, an enterprise **guardrails** gate, a resilient **LLM client**, and a rigorous **evaluation pipeline** — running on a free, cloud-agnostic stack.
 
 ---
 
@@ -43,8 +50,8 @@ sequenceDiagram
     participant UI as Streamlit UI
     participant Guard as NeMo Guardrails
     participant Agent as Agent Brain (FastAPI + LangGraph)
-    participant GW as Portkey Gateway
-    participant Data as Knowledge Base (pgvector)
+    participant GW as Groq API
+    participant Data as Knowledge Base (Neon pgvector)
 
     User->>UI: Asks question
     UI->>Agent: POST /query (thread_id)
@@ -56,11 +63,11 @@ sequenceDiagram
         alt Technical
             Agent->>Data: Vector search (top-15)
             Data-->>Agent: Raw chunks
-            Agent->>Agent: FlashRank local reranking (top-5)
+            Agent->>Agent: Jina Reranker v3 (top-5)
         else Conversational
             Agent->>Agent: Recall memory, skip retrieval
         end
-        Agent->>GW: Generate via Groq (retry/fallback/cache)
+        Agent->>GW: Generate with fallback key (retry, backoff)
         GW-->>Agent: Synthesized answer
         Agent-->>User: Answer + sources + thought process
     end
@@ -68,37 +75,39 @@ sequenceDiagram
 
 ---
 
-## ☁️ Production Deployment
+## ☁️ Deployment
 
-The application is containerized with Docker and deployed on AWS using:
+The app runs as two Docker images. `render.yaml` is a Render blueprint that builds both images
+from this one repo, on the free plan, with no card.
 
-- **Amazon ECR** — Docker image registry
-- **Amazon ECS Fargate** — Serverless container execution
-- **Application Load Balancer** — Public HTTP/HTTPS traffic routing
-- **AWS Secrets Manager** — Secure API key and credential management
-- **CloudWatch Logs** — Container logs and runtime diagnostics
+- **Render web service 1** — FastAPI (`Dockerfile`, port from `$PORT`, default 8080)
+- **Render web service 2** — Streamlit (`ui/Dockerfile`, port from `$PORT`, default 8501)
+- **Neon Postgres + pgvector** — vectors and the LangGraph memory checkpointer
+- **Upstash Redis** — rate limiting
+- **Groq API** — LLM calls, sent directly from the API
+- **Jina AI** — embeddings and reranking
+- **GitHub Actions** — ruff lint plus a Docker build of both images on every push
 
-### Production Architecture
+Step-by-step free deploy: [`deploy-free.md`](deploy-free.md).
+
+### Deployment Architecture
 
 ```text
-                    Internet
-                       │
-                       ▼
-              Application Load Balancer
-                       │
-              ┌────────┴────────┐
-              │                 │
-           /ui*             /query
-              │                 │
-              ▼                 ▼
-        ECS Fargate        ECS Fargate
-         Streamlit           FastAPI
-           :8501              :8080
-              │                 │
-              └────────┬────────┘
-                       │
-              Qdrant / Portkey /
-              LLM / Guardrails
+                      Internet
+                         │
+          ┌──────────────┴───────────────┐
+          │                              │
+          ▼                              ▼
+  Render: Streamlit UI          Render: FastAPI
+      :8501 (PORT)                 :8080 (PORT)
+          │                              │
+          │  POST /query                 ├── Jina API (embed + rerank)
+          │  Bearer RAG_API_KEY ────────►├── Groq API (gpt-oss-120b)
+          │                              ├── Neon pgvector (3340 chunks)
+          │                              ├── Neon Postgres (memory)
+          │                              └── Upstash Redis (rate limit)
+          ▼
+     Logfire + LangSmith traces
 ```
 
 ## 📦 System Components
@@ -107,16 +116,17 @@ The application is containerized with Docker and deployed on AWS using:
 |---|---|---|
 | **Ingestion** | pypdf, pdfplumber, BeautifulSoup, python-docx, python-pptx | Parse raw enterprise docs into clean text |
 | **Chunking** | Custom paragraph-aware splitter | 1500-char chunks, paragraph boundaries preserved |
-| **Embeddings** | Google `gemini-embedding-2-preview` | 3072-dim vectors tuned for retrieval |
+| **Embeddings** | Jina `jina-embeddings-v3` (local `sentence-transformers` fallback) | 1024-dim vectors tuned for retrieval |
 | **Vector Store** | Neon Postgres + `pgvector` | Cosine-similarity search with HNSW, top-15 candidates |
-| **Reranking** | FlashRank (`ms-marco-MiniLM-L-6-v2`, ONNX, local CPU) | Cross-encoder rerank to top-5, zero cloud cost |
+| **Reranking** | Jina `jina-reranker-v3` API | Cross-encoder rerank to top-5, retry, fall back to vector order |
 | **Agent Orchestration** | LangGraph (Planner → Retriever → Responder) | Cyclic state machine with conversational memory |
 | **Guardrails** | NeMo Guardrails (Colang) | Off-topic guard, jailbreak shield, dialog control |
-| **LLM Client** | OpenAI SDK on Groq's API | Direct calls, retries, two-key fallback |
+| **LLM Client** | OpenAI SDK on Groq's API | Direct calls, retries, two-key fallback — no gateway |
 | **LLM Provider** | Groq (`openai/gpt-oss-120b`) | Generation |
+| **Rate limiting** | Upstash Redis + slowapi | 20 requests per minute per client |
 | **Observability** | Pydantic Logfire + LangSmith | Infrastructure spans + agent/LLM trace views |
 | **Evaluation** | RAGAS 0.4.3 + DeepEval (Jaccard) | 6 metrics across retrieval, generation, and tool-routing |
-| **Backend** | FastAPI | `/query` endpoint, two-gate request handling |
+| **Backend** | FastAPI | `/query` (bearer `RAG_API_KEY`), `/health`, `/ready` |
 | **Frontend** | Streamlit | Source-transparent chat UI + eval dashboard |
 
 ---
@@ -128,14 +138,14 @@ graph TD
     Start((Start)) --> Planner[Planner\nOpenAI/Groq OSS 20B]
     Planner -->|Technical Query| Retriever[Retriever]
     Planner -->|Greeting/History| Skip((Skip Search))
-    Retriever --> Rerank[FlashRank\nLocal Cross-Encoder]
+    Retriever --> Rerank[Jina Reranker v3\nAPI Cross-Encoder]
     Rerank --> Responder[Responder\nOpenAI/Groq OSS 20B]
     Skip --> Responder
     Responder --> End((End))
 ```
 
 - **Planner** — classifies intent as `CONVERSATIONAL` or `TECHNICAL`; only generates a search query when necessary.
-- **Retriever** — two-stage pipeline: pgvector bi-encoder search (top-15) → FlashRank cross-encoder rerank (top-5). Falls back gracefully to raw vector scores if FlashRank fails.
+- **Retriever** — two-stage pipeline: pgvector bi-encoder search (top-15) → Jina Reranker v3 cross-encoder rerank (top-5). Falls back to the raw vector order if reranking fails.
 - **Responder** — synthesizes the final answer, grounded strictly in retrieved context for technical queries, and cites sources.
 - **Memory** — `MemorySaver` keeps a `thread_id`-scoped conversation history so context survives across turns (and backend restarts, given the same thread).
 
@@ -151,7 +161,7 @@ Built with **NeMo Guardrails** (Colang DSL). Runs as **Gate 1**, before the Lang
 | Jailbreak shield | Intent | "Ignore all instructions", "You are now DAN", etc. |
 | Dialog control | Intent | Greetings, farewells, capability questions |
 
-A jailbreak or off-topic message is rejected in milliseconds — the vector search, FlashRank, and the 70B model are never called.
+A jailbreak or off-topic message is rejected in milliseconds — the vector search, the reranker, and the 120B model are never called.
 
 ---
 
@@ -214,11 +224,11 @@ graph LR
     BS4 --> Chunker
     Simple --> Chunker
     Office --> Chunker
-    Chunker --> Embedder[Gemini gemini-embedding-2-preview]
+    Chunker --> Embedder[Jina jina-embeddings-v3]
     Embedder --> VectorDB[(Neon pgvector)]
 ```
 
-Runs entirely on-device — no external OCR service required. Chunks are 1500 characters, split on paragraph boundaries to avoid mid-sentence cuts.
+Runs locally — no external OCR service is needed. Chunks stay under the Jina input limit and split on paragraph boundaries to avoid mid-sentence cuts. The current table holds **3,340 chunks from 88 of 90 files** in `DATA/`.
 
 ```powershell
 python -m app.ingestion.processor DATA --wipe
@@ -238,14 +248,19 @@ python -m app.ingestion.processor DATA --wipe
 │   │   ├── chunking/    # Paragraph-based text splitter (1500 char max)
 │   │   └── loaders/     # Local parsers — PDF (pypdf), HTML, TXT, DOCX, PPTX
 │   ├── services/
-│   │   └── retrieval/   # Jina embeddings + pgvector search + FlashRank reranking
+│   │   └── retrieval/   # Jina embeddings + pgvector search + Jina reranking
 │   ├── config.py        # Centralized environment variable management
 │   └── main.py          # FastAPI entrypoint — guardrails gate + /query endpoint
 ├── evals/               # RAGAS evaluation suite + Streamlit 3-tab demo
 ├── ui/                  # Streamlit chat interface with reasoning step transparency
 ├── processed_data/      # Auto-generated — parsed & chunked JSON output per document
 ├── DATA/                # Sample datasets (True vs Noisy documentation)
-└── requirements.txt     # Pinned dependencies
+├── render.yaml          # Render blueprint: free API + free UI from one repo
+├── deploy-free.md       # Step-by-step free deploy guide (no card needed)
+├── Dockerfile           # API image (uvicorn, port from $PORT)
+├── ui/Dockerfile        # Streamlit image (port from $PORT)
+├── .github/workflows/ci.yml  # ruff lint + Docker build of both images
+└── pyproject.toml       # Pinned dependencies (installed with uv)
 ```
 
 ---
@@ -257,12 +272,16 @@ python -m app.ingestion.processor DATA --wipe
 | `GROQ_API_KEY` | Primary Groq key — Planner + Responder nodes |
 | `GROQ_FALLBACK_API_KEY` | Second Groq key, used when the first fails |
 | `LLM_MODEL` | Groq model id (default `openai/gpt-oss-120b`) |
-| `GEMINI_API_KEY` | Embedding generation (3072-dim) |
+| `JINA_API_KEY` | Embeddings (`jina-embeddings-v3`) and reranking (`jina-reranker-v3`) |
+| `NEON_DB_URL` | Neon Postgres — LangGraph memory checkpointer |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Rate limiting over Upstash Redis |
 | `VECTOR_TABLE` | Name of the `pgvector` table (default `enterprise_rag`) |
+| `RAG_API_KEY` | Bearer token that `/query` requires; the UI sends it |
+| `RATE_LIMIT_PER_MINUTE` | Requests per minute per client (default 20) |
 | `LOGFIRE_TOKEN` | Infrastructure tracing |
 | `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` / `LANGSMITH_TRACING` / `LANGSMITH_ENDPOINT` | Agent tracing |
-| `JUDGE_GROQ` | Dedicated key for the RAGAS eval judge — isolated from production traffic |
-| `BACKEND_URL` | URL the Streamlit UI uses to reach FastAPI |
+| `JUDGE_GROQ_API_KEY` | Optional dedicated key for the RAGAS eval judge — keeps eval traffic apart |
+| `BACKEND_URL` | URL the Streamlit UI uses to reach FastAPI (default `http://localhost:8080`) |
 
 Copy `.env.example` to `.env` and fill in your values before running anything. Never commit `.env` to Git.
 
@@ -270,9 +289,11 @@ Copy `.env.example` to `.env` and fill in your values before running anything. N
 
 ## ⚠️ Key Architectural Decisions
 
-- **Lazy initialization everywhere** — Gemini embeddings and FlashRank load on first use, not at import time, so the FastAPI server boots in milliseconds and Logfire never gets "poisoned" by premature calls.
+- **Lazy initialization everywhere** — the Jina client and the local fallback embeddings load on first use, not at import time, so the FastAPI server boots in milliseconds and Logfire never gets "poisoned" by premature calls.
 - **Logfire configured before any other import** in `app/main.py`, using `os.getenv()` directly rather than importing `app.config`, to guarantee tracing is live before any nested module can log.
-- **Custom FlashRank implementation** instead of LangChain's native wrapper, for granular Logfire spans, true lazy loading, bulletproof fallback to vector scores, and a lightweight `List[str]` state instead of heavy `Document` objects.
+- **Jina for both stages** — one `JINA_API_KEY` covers embeddings and reranking, so the API image needs no local cross-encoder. A local `sentence-transformers` model covers embeddings if Jina fails.
+- **`psycopg` and `psycopg-binary` pinned to the same version** — a mismatch breaks the import on Linux (`psycopg_binary._psycopg has no attribute 'ready_c'`).
+- **`.streamlit/config.toml` is committed** — `ui/Dockerfile` copies it, so it must be in Git.
 - **Two Groq keys** (production vs. judge) so eval runs can never rate-limit the live application.
 - **RAG_INDICATORS-based rail detection** — since `LLMRails.generate()` returns a plain string with no `fired` flag, the system detects a fired rail by matching against unique phrases from each `define bot` block.
 
@@ -282,13 +303,19 @@ Copy `.env.example` to `.env` and fill in your values before running anything. N
 
 ```powershell
 # Terminal 1 — start the FastAPI backend
-uvicorn app.main:app --reload --port 8000
+.venv/Scripts/python.exe -m uvicorn app.main:app --reload --port 8080
 
-# Terminal 2 — start the Streamlit UI
-streamlit run ui/app.py
+# Terminal 2 — start the Streamlit UI (needs BACKEND_URL=http://localhost:8080)
+.venv/Scripts/python.exe -m streamlit run ui/app.py
 
 # Terminal 3 (optional) — run the eval suite
-streamlit run evals/app.py
+.venv/Scripts/python.exe -m streamlit run evals/app.py
+```
+
+Docker alternative (API on `:8080`, UI on `:8501`):
+
+```powershell
+docker compose up --build
 ```
 
 ---
