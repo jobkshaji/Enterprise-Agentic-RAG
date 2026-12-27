@@ -1,6 +1,12 @@
 # 🛡️ Aegis RAG
 ### Enterprise Agentic Retrieval Platform
 
+### 🚀 Production Deployment
+
+> Previously deployed on AWS using ECS Fargate, Amazon ECR, Application Load Balancer, Secrets Manager, and CloudWatch.
+>
+> The cloud deployment is currently offline to avoid ongoing infrastructure costs. The application can be redeployed using the AWS deployment scripts.
+
 > *Aegis — the shield. A RAG system that doesn't just answer questions, it guards, routes, reranks, and proves its own correctness.*
 
 A production-grade, state-of-the-art **Agentic RAG** system built for speed, scalability, safety, and deep observability. Aegis RAG combines a **LangGraph** reasoning core, a fully local reranking layer, an enterprise **guardrails** gate, a resilient **LLM gateway**, and a rigorous **evaluation pipeline** — all running on a cloud-agnostic, mostly local-first stack.
@@ -61,6 +67,39 @@ sequenceDiagram
 ```
 
 ---
+
+## ☁️ Production Deployment
+
+The application is containerized with Docker and deployed on AWS using:
+
+- **Amazon ECR** — Docker image registry
+- **Amazon ECS Fargate** — Serverless container execution
+- **Application Load Balancer** — Public HTTP/HTTPS traffic routing
+- **AWS Secrets Manager** — Secure API key and credential management
+- **CloudWatch Logs** — Container logs and runtime diagnostics
+
+### Production Architecture
+
+```text
+                    Internet
+                       │
+                       ▼
+              Application Load Balancer
+                       │
+              ┌────────┴────────┐
+              │                 │
+           /ui*             /query
+              │                 │
+              ▼                 ▼
+        ECS Fargate        ECS Fargate
+         Streamlit           FastAPI
+           :8501              :8080
+              │                 │
+              └────────┬────────┘
+                       │
+              Qdrant / Portkey /
+              LLM / Guardrails
+```
 
 ## 📦 System Components
 
