@@ -12,7 +12,8 @@ __pycache__/
 .env.*
 processed_data/
 DATA/
-evals/
+# evals/ stays in the context: the UI image copies evals/report.json for the
+# Evaluation page. The folder is small (about 280 KB).
 scripts/
 *.md
 *.log
