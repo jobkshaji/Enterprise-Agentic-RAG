@@ -12,7 +12,7 @@ A production-grade, state-of-the-art **Agentic RAG** system built for speed, sca
 Most RAG systems are a single, brittle path: embed → search → generate. Aegis is layered like a shield:
 
 1. **Guardrails (NeMo)** — the outer layer. Blocks jailbreaks, off-topic noise, and unsafe input before it ever reaches an LLM.
-2. **Gateway (Portkey)** — the resilience layer. Retries, falls back, caches, and observes every LLM call.
+2. **LLM Client** — the resilience layer. Calls Groq directly, retries, and falls back to a second key.
 3. **Agentic Core (LangGraph)** — the brain. Plans, retrieves, reranks, and responds.
 4. **Evals (RAGAS + DeepEval)** — the proof. Continuously measures faithfulness, relevance, and correctness so regressions are caught before users ever see them.
 
@@ -38,7 +38,7 @@ sequenceDiagram
     participant Guard as NeMo Guardrails
     participant Agent as Agent Brain (FastAPI + LangGraph)
     participant GW as Portkey Gateway
-    participant Data as Knowledge Base (Qdrant)
+    participant Data as Knowledge Base (pgvector)
 
     User->>UI: Asks question
     UI->>Agent: POST /query (thread_id)
@@ -69,12 +69,12 @@ sequenceDiagram
 | **Ingestion** | pypdf, pdfplumber, BeautifulSoup, python-docx, python-pptx | Parse raw enterprise docs into clean text |
 | **Chunking** | Custom paragraph-aware splitter | 1500-char chunks, paragraph boundaries preserved |
 | **Embeddings** | Google `gemini-embedding-2-preview` | 3072-dim vectors tuned for retrieval |
-| **Vector Store** | Qdrant Cloud | Cosine-similarity search, top-15 candidates |
+| **Vector Store** | Neon Postgres + `pgvector` | Cosine-similarity search with HNSW, top-15 candidates |
 | **Reranking** | FlashRank (`ms-marco-MiniLM-L-6-v2`, ONNX, local CPU) | Cross-encoder rerank to top-5, zero cloud cost |
 | **Agent Orchestration** | LangGraph (Planner → Retriever → Responder) | Cyclic state machine with conversational memory |
 | **Guardrails** | NeMo Guardrails (Colang) | Off-topic guard, jailbreak shield, dialog control |
-| **LLM Gateway** | Portkey | Retries, fallback, load balancing, caching, observability |
-| **LLM Provider** | OpenAI/Groq (`openai/gpt-oss-20b`) | Generation via Portkey gateway |
+| **LLM Client** | OpenAI SDK on Groq's API | Direct calls, retries, two-key fallback |
+| **LLM Provider** | Groq (`openai/gpt-oss-120b`) | Generation |
 | **Observability** | Pydantic Logfire + LangSmith | Infrastructure spans + agent/LLM trace views |
 | **Evaluation** | RAGAS 0.4.3 + DeepEval (Jaccard) | 6 metrics across retrieval, generation, and tool-routing |
 | **Backend** | FastAPI | `/query` endpoint, two-gate request handling |
@@ -96,7 +96,7 @@ graph TD
 ```
 
 - **Planner** — classifies intent as `CONVERSATIONAL` or `TECHNICAL`; only generates a search query when necessary.
-- **Retriever** — two-stage pipeline: Qdrant bi-encoder search (top-15) → FlashRank cross-encoder rerank (top-5). Falls back gracefully to raw Qdrant scores if FlashRank fails.
+- **Retriever** — two-stage pipeline: pgvector bi-encoder search (top-15) → FlashRank cross-encoder rerank (top-5). Falls back gracefully to raw vector scores if FlashRank fails.
 - **Responder** — synthesizes the final answer, grounded strictly in retrieved context for technical queries, and cites sources.
 - **Memory** — `MemorySaver` keeps a `thread_id`-scoped conversation history so context survives across turns (and backend restarts, given the same thread).
 
@@ -112,23 +112,22 @@ Built with **NeMo Guardrails** (Colang DSL). Runs as **Gate 1**, before the Lang
 | Jailbreak shield | Intent | "Ignore all instructions", "You are now DAN", etc. |
 | Dialog control | Intent | Greetings, farewells, capability questions |
 
-A jailbreak or off-topic message is rejected in milliseconds — Qdrant, FlashRank, and the 70B model are never called.
+A jailbreak or off-topic message is rejected in milliseconds — the vector search, FlashRank, and the 70B model are never called.
 
 ---
 
-## 🔀 LLM Gateway — The Resilience Layer
+## 🔀 LLM Client — The Resilience Layer
 
-Built with **Portkey**, sitting between every LLM call and Groq. Zero changes to business logic.
+The app calls **Groq** directly with the OpenAI SDK. No third-party gateway is needed.
 
-- **Automatic retries** on transient errors (429/500/503)
-- **Fallback** configured in Portkey dashboard
-- **Request caching** (exact-match on free tier; semantic on Enterprise)
-- **Full observability** — every call logged with cost, latency, and model actually used
+- **Automatic retries** on transient errors (3 attempts, exponential backoff)
+- **Fallback** — if the primary key fails, the same call goes to `GROQ_FALLBACK_API_KEY`
+- **Observability** — Logfire and LangSmith trace every call
 - **Two isolated Groq keys** — production traffic never competes with eval traffic for rate limits
 
 ```
 Guardrails → "Should this request happen at all?"
-Gateway    → "How should this request be sent?"
+LLM client → "Which key should send this request?"
 ```
 
 ---
@@ -156,7 +155,7 @@ Run in two phases: **Phase 1** collects live responses from the running API; **P
 
 | Tool | Tracks |
 |---|---|
-| **Pydantic Logfire** | API latency, parser selection, Qdrant query time, gateway cache hits |
+| **Pydantic Logfire** | API latency, parser selection, vector query time, LLM calls |
 | **LangSmith** | Graph state transitions, prompt versions, token usage, chain-of-thought |
 
 All traces share a common `trace_id`, so any UI bug can be traced end-to-end from LangSmith's agent view into Logfire's infrastructure view.
@@ -177,7 +176,7 @@ graph LR
     Simple --> Chunker
     Office --> Chunker
     Chunker --> Embedder[Gemini gemini-embedding-2-preview]
-    Embedder --> VectorDB[(Qdrant Cloud)]
+    Embedder --> VectorDB[(Neon pgvector)]
 ```
 
 Runs entirely on-device — no external OCR service required. Chunks are 1500 characters, split on paragraph boundaries to avoid mid-sentence cuts.
@@ -194,13 +193,13 @@ python -m app.ingestion.processor DATA --wipe
 ├── app/
 │   ├── agents/
 │   │   └── nodes/       # Planner, Retriever, Responder LangGraph nodes
-│   ├── gateway/         # Portkey LLM gateway — primary + fallback Groq routing
+│   ├── gateways/        # Groq client — primary key + fallback key
 │   ├── guardrails/      # NeMo Guardrails input/output filtering
 │   ├── ingestion/
 │   │   ├── chunking/    # Paragraph-based text splitter (1500 char max)
 │   │   └── loaders/     # Local parsers — PDF (pypdf), HTML, TXT, DOCX, PPTX
 │   ├── services/
-│   │   └── retrieval/   # Gemini embeddings + Qdrant search + FlashRank reranking
+│   │   └── retrieval/   # Jina embeddings + pgvector search + FlashRank reranking
 │   ├── config.py        # Centralized environment variable management
 │   └── main.py          # FastAPI entrypoint — guardrails gate + /query endpoint
 ├── evals/               # RAGAS evaluation suite + Streamlit 3-tab demo
@@ -217,10 +216,10 @@ python -m app.ingestion.processor DATA --wipe
 | Variable | Purpose |
 |---|---|
 | `GROQ_API_KEY` | Primary Groq key — Planner + Responder nodes |
-| `GROQ_FALLBACK_API_KEY` | Portkey fallback target |
-| `PORTKEY_API_KEY` | LLM gateway — routing, retries, caching, observability |
+| `GROQ_FALLBACK_API_KEY` | Second Groq key, used when the first fails |
+| `LLM_MODEL` | Groq model id (default `openai/gpt-oss-120b`) |
 | `GEMINI_API_KEY` | Embedding generation (3072-dim) |
-| `QDRANT_API_KEY` / `QDRANT_CLUSTER_ENDPOINT` | Vector database access |
+| `VECTOR_TABLE` | Name of the `pgvector` table (default `enterprise_rag`) |
 | `LOGFIRE_TOKEN` | Infrastructure tracing |
 | `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` / `LANGSMITH_TRACING` / `LANGSMITH_ENDPOINT` | Agent tracing |
 | `JUDGE_GROQ` | Dedicated key for the RAGAS eval judge — isolated from production traffic |
@@ -234,7 +233,7 @@ Copy `.env.example` to `.env` and fill in your values before running anything. N
 
 - **Lazy initialization everywhere** — Gemini embeddings and FlashRank load on first use, not at import time, so the FastAPI server boots in milliseconds and Logfire never gets "poisoned" by premature calls.
 - **Logfire configured before any other import** in `app/main.py`, using `os.getenv()` directly rather than importing `app.config`, to guarantee tracing is live before any nested module can log.
-- **Custom FlashRank implementation** instead of LangChain's native wrapper, for granular Logfire spans, true lazy loading, bulletproof fallback to Qdrant scores, and a lightweight `List[str]` state instead of heavy `Document` objects.
+- **Custom FlashRank implementation** instead of LangChain's native wrapper, for granular Logfire spans, true lazy loading, bulletproof fallback to vector scores, and a lightweight `List[str]` state instead of heavy `Document` objects.
 - **Two Groq keys** (production vs. judge) so eval runs can never rate-limit the live application.
 - **RAG_INDICATORS-based rail detection** — since `LLMRails.generate()` returns a plain string with no `fired` flag, the system detects a fired rail by matching against unique phrases from each `define bot` block.
 

@@ -1,58 +1,81 @@
-import logfire
-from portkey_ai import Portkey, createHeaders, PORTKEY_GATEWAY_URL
+"""LLM access for the app. It calls Groq directly.
+
+Groq serves an OpenAI-compatible API, so the OpenAI SDK works unchanged.
+Two Groq keys are used, like a small gateway:
+
+  - primary key  -> GROQ_API_KEY
+  - fallback key -> GROQ_FALLBACK_API_KEY
+
+If a call fails with the primary key (rate limit, outage, bad key), the same
+call is retried with the fallback key. This replaces the old Portkey proxy.
+"""
+
 from langchain_openai import ChatOpenAI
+from openai import AsyncOpenAI, OpenAI
 
 from app.config import settings
 
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
-# Production gateway config:
-#   - Fallback: primary @rag/openai/gpt-oss-20b → @brag/openai/gpt-oss-20b on failure
-#   - Cache: semantic mode (requires Portkey Enterprise — silently falls back to simple on free/starter)
-#   - Retry: 2 attempts on rate limit / server error before triggering the fallback target
-GATEWAY_CONFIG = settings.PORTKEY_CONFIG_SLUG
 
-portkey_client = Portkey(
-    api_key=settings.PORTKEY_API_KEY,
-    config=GATEWAY_CONFIG
-)
+def _api_keys() -> list[str]:
+    """Primary key first, then the fallback key when it is set and different."""
+    keys = [settings.GROQ_API_KEY]
+    fallback = settings.GROQ_FALLBACK_API_KEY
+    if fallback and fallback != settings.GROQ_API_KEY:
+        keys.append(fallback)
+    return keys
+
+
+def _make_clients() -> list[OpenAI]:
+    return [OpenAI(api_key=key, base_url=GROQ_BASE_URL, timeout=120) for key in _api_keys()]
+
+
+_clients = _make_clients()
+
+
+class _Completions:
+    """Tries each Groq key in order and returns the first successful answer."""
+
+    def create(self, **kwargs):
+        errors: list[Exception] = []
+        for client in _clients:
+            try:
+                return client.chat.completions.create(**kwargs)
+            except Exception as e:  # noqa: BLE001 - try the next key
+                errors.append(e)
+        raise errors[-1]
+
+
+class _Chat:
+    def __init__(self):
+        self.completions = _Completions()
+
+
+class LLMGateway:
+    """Small replacement for the gateway client: `.chat.completions.create(...)`."""
+
+    def __init__(self):
+        self.chat = _Chat()
+
+
+llm_client = LLMGateway()
 
 
 def get_langchain_llm(feature: str = "groq") -> ChatOpenAI:
-    """0 
-    Returns a Portkey-backed ChatOpenAI — a drop-in for ChatGroq in LangChain nodes.
-
-    Why ChatOpenAI and not ChatGroq:
-      Portkey is a proxy. It exposes an OpenAI-compatible endpoint at PORTKEY_GATEWAY_URL.
-      ChatGroq is hardwired to Groq's API and does not support routing through a proxy.
-      ChatOpenAI supports base_url (points at Portkey) and default_headers (passes Portkey
-      auth + config). The @rag/model-name format is Portkey-specific — Groq's own client
-      does not understand it. You are still using Groq models; Portkey is just in the middle.
-    """
+    """Return a LangChain chat model pointed at Groq. Same `.invoke()` interface."""
     return ChatOpenAI(
-        api_key=settings.PORTKEY_API_KEY,
-        base_url=PORTKEY_GATEWAY_URL,
-        model=f"@{settings.GROQ_SLUG}/openai/gpt-oss-20b",
-        temperature=0,
-        default_headers=createHeaders(
-            api_key=settings.PORTKEY_API_KEY,
-            config=GATEWAY_CONFIG,
-            metadata={
-                "feature": feature,
-                "_user": "rag-system",
-                "environment": "production"
-            }
-        )
+        api_key=settings.GROQ_API_KEY,
+        base_url=GROQ_BASE_URL,
+        model=settings.LLM_MODEL,
+        metadata={"feature": feature},
     )
 
-def extract_cache_status(response) -> str:
-    """
-    Pull x-portkey-cache-status from the Portkey native client response headers.
-    Tries multiple attribute paths defensively — returns 'MISS' if not found.
-    """
-    for attr in ("_raw_response", "_response", "_http_response"):
-        raw = getattr(response, attr, None)
-        if raw is not None:
-            status = getattr(raw, "headers", {}).get("x-portkey-cache-status", "")
-            if status:
-                return status.upper()
-    return "MISS"
+
+def get_async_openai_client(feature: str = "groq") -> AsyncOpenAI:
+    """Async client for non-LangChain async calls. Uses the primary Groq key."""
+    return AsyncOpenAI(
+        api_key=settings.GROQ_API_KEY,
+        base_url=GROQ_BASE_URL,
+        default_headers={"x-feature": feature},
+    )

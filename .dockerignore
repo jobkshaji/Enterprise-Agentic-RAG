@@ -1,0 +1,21 @@
+# Keep the build context small for free-tier hosts (Render, Hugging Face Spaces).
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.git/
+.github/
+.aws/
+.vscode/
+.streamlit/secrets.toml
+.env
+.env.*
+processed_data/
+DATA/
+evals/
+scripts/
+*.md
+*.log
+.pytest_cache/
+.ruff_cache/
+*.egg-info/

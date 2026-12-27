@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install ruff==0.11.0
+      # Import order and whitespace rules are not enforced: existing code has many.
+      - run: ruff check --ignore I001,W291,W292,W293 app evals ui
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -f Dockerfile -t enterprise-rag-api:ci .
+      - name: Build UI image
+        run: docker build -f ui/Dockerfile -t enterprise-rag-ui:ci .
