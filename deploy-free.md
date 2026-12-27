@@ -1,16 +1,18 @@
-# Free deployment guide (no AWS)
+# Free deployment guide (no AWS, no card)
 
-This replaces the AWS ECS setup in `aws.md` and `deployment_plan.md`.
 Every service below has a free tier and none of them needs a card.
-Qdrant Cloud now asks for payment details, so vectors live in Neon Postgres with the `pgvector`
+Qdrant Cloud asks for payment details, so vectors live in Neon Postgres with the `pgvector`
 extension. Neon is already in use for memory.
+
+Railway was the first choice, but its free trial now ends and it asks for a plan with a card.
+Render is the host below: 512 MB and 0.1 CPU per free web service, no card, and it sleeps when idle.
 
 ## What runs where
 
 | Part | Free service | Notes |
 |---|---|---|
-| API (`app/main.py`) | Railway, free plan | $5 usage credit a month, no card, 0.5 GB RAM, sleeps when idle |
-| Chat UI (`ui/app.py`) | Railway, free plan | same project, second service, small image |
+| API (`app/main.py`) | Render free web service | 512 MB RAM, sleeps after 15 idle minutes, ~1 minute to wake |
+| Chat UI (`ui/app.py`) | Render free web service | same repo, second service, small image |
 | Vector DB | Neon Postgres + `pgvector` | same free database, no card, 0.5 GB storage |
 | Memory (LangGraph) | Neon free Postgres | you already use this |
 | Rate limit | Upstash Redis free | 250 MB, 500K commands a month |
@@ -20,24 +22,21 @@ Not needed: S3 or any object storage. This app keeps documents in `DATA/` in the
 `processed_data/` on the local disk. Nothing reads a bucket.
 
 Not possible: Vercel cannot host Streamlit. Vercel serves static files and serverless functions only.
-Streamlit needs a long-running Python server, so it goes on Railway here.
+Streamlit needs a long-running Python server.
 
 ## Step 1: Repair the three broken services
 
-Your `.env` has three dead services. Fix them before deploy.
+Your `.env` had three dead services. All three are fixed now.
 
-1. **Portkey is gone.** Portkey closed its free plan. The code no longer uses it. It calls Groq
-   directly with `GROQ_API_KEY`, and retries with `GROQ_FALLBACK_API_KEY` if the first call fails.
-   Delete the old `PORTKEY_*` lines from `.env`. Nothing else is needed.
-2. **Upstash Redis (host name does not resolve).** Create a free Redis database at
-   `https://console.upstash.com`. Copy the REST URL and REST token:
+1. **Portkey is gone.** Portkey closed its free plan. The app calls Groq directly with
+   `GROQ_API_KEY`, and retries with `GROQ_FALLBACK_API_KEY` if the first call fails.
+2. **Upstash Redis.** A working free database exists. The app makes its TLS link from the REST URL
+   and REST token:
    ```
    UPSTASH_REDIS_REST_URL=https://<name>.upstash.io
    UPSTASH_REDIS_REST_TOKEN=<token>
    ```
-3. **Qdrant is gone.** Qdrant Cloud now asks for payment details. The code no longer uses it.
-   Vectors go into your existing Neon database, and the `vector` extension is created on the first run.
-   Delete the old `QDRANT_*` lines from `.env` and keep this one:
+3. **Qdrant is gone.** Vectors go into your Neon database with `pgvector`. Keep this line:
    ```
    VECTOR_TABLE=enterprise_rag
    ```
@@ -50,48 +49,50 @@ Check all of them with one command:
 
 ## Step 2: Put the code on GitHub
 
-Railway deploys from a GitHub repo. Push this folder to a repository (public or private).
+Render deploys from a GitHub repo. `render.yaml` in the repo root tells Render about both services.
 
 ```bash
 git add -A
-git commit -m "Prepare free deployment"
+git commit -m "Add Render blueprint for the free deploy"
 git push
 ```
 
-## Step 3: Deploy the API on Railway
+## Step 3: Create the Render blueprint
 
-Install the CLI once, then sign in. No card is needed for the free plan.
+1. Open `https://dashboard.render.com/register` and sign in with GitHub. No card is needed.
+2. Click **New** → **Blueprint**.
+3. Pick your repo. Render reads `render.yaml` and shows two services:
+   `enterprise-rag-api` and `enterprise-rag-ui`.
+4. Render asks for the values marked `sync: false`. Fill them from your `.env`:
 
-```bash
-npm install -g @railway/cli
-railway login
+**API service**
+
+```
+NEON_DB_URL
+UPSTASH_REDIS_REST_URL=https://united-anemone-239784.upstash.io
+UPSTASH_REDIS_REST_TOKEN
+JINA_API_KEY
+GROQ_API_KEY
+GROQ_FALLBACK_API_KEY
+RAG_API_KEY           # pick a strong secret; the UI sends it as a bearer token
+LOGFIRE_TOKEN
+LANGSMITH_API_KEY
 ```
 
-Create the project and the API service:
+Already fixed in the file, so you do not type them: `LLM_MODEL=openai/gpt-oss-120b`,
+`VECTOR_TABLE=enterprise_rag`, `LANGSMITH_PROJECT=rag_scale_test`, `RATE_LIMIT_PER_MINUTE=20`.
 
-```bash
-railway init --name enterprise-rag
-railway add --service api
-```
-
-Set the API variables. `RAILWAY_DOCKERFILE_PATH` tells Railway to use the root `Dockerfile`.
-The build context stays the repo root, so the UI image and the API image can share one repo.
-
-```bash
-railway variable set -s api --skip-deploys "RAILWAY_DOCKERFILE_PATH=Dockerfile" "NEON_DB_URL=<from .env>" "UPSTASH_REDIS_REST_URL=<from .env>" "UPSTASH_REDIS_REST_TOKEN=<from .env>" "JINA_API_KEY=<from .env>" "GROQ_API_KEY=<from .env>" "GROQ_FALLBACK_API_KEY=<from .env>" "LLM_MODEL=openai/gpt-oss-120b" "VECTOR_TABLE=enterprise_rag" "RAG_API_KEY=<pick a strong secret>" "RATE_LIMIT_PER_MINUTE=20" "LOGFIRE_TOKEN=<from .env>" "LANGSMITH_API_KEY=<from .env>" "LANGSMITH_PROJECT=rag_scale_test"
-```
-
-Do not set `STRICT_STARTUP=1`. Do not set `JUDGE_GROQ_API_KEY` — only the evals use it.
+Do not set `STRICT_STARTUP=1` — one failed check would stop the container.
+Do not set `JUDGE_GROQ_API_KEY` — only the evals use it.
 Do not set `LOGFIRE_BASE_URL` — the app picks the EU or US endpoint from the token.
 
-Deploy, then make a public domain:
+5. Click **Apply**. Render builds the API image first. It takes 5 to 15 minutes, because the image
+   installs many Python packages.
+6. When the API is live, copy its URL (like `https://enterprise-rag-api.onrender.com`).
+7. Open the UI service and set `BACKEND_URL` to that URL, with `https://` and no trailing slash.
+   Set `RAG_API_KEY` to the same secret. Save; Render redeploys the UI.
 
-```bash
-railway up -s api
-railway domain -s api
-```
-
-Open the domain, then check:
+## Step 4: Check the API
 
 ```bash
 curl https://<api-domain>/health
@@ -99,26 +100,18 @@ curl https://<api-domain>/ready
 ```
 
 `/health` must return `{"status":"ok"}`. `/ready` should say `"status":"ready"`.
-The first request after a sleep can take 20 to 60 seconds. Send it twice.
+A free service sleeps after 15 minutes without traffic. The first call then takes about a minute.
+Send it twice.
 
-## Step 4: Deploy the UI on Railway
+## Step 5: Check the UI
 
-Same repo, second service, different Dockerfile:
+Open the UI URL. Ask "What does a Kubernetes CronJob do?". Sources must appear under the answer.
+If the page times out, the API was asleep. Send the question again.
 
-```bash
-railway add --service ui
-railway variable set -s ui --skip-deploys "RAILWAY_DOCKERFILE_PATH=ui/Dockerfile" "BACKEND_URL=https://<api-domain from step 3>" "RAG_API_KEY=<same value as on the API>" "LOGFIRE_TOKEN=<from .env>"
-railway up -s ui
-railway domain -s ui
-```
-
-Open the UI domain and ask a technical question. Sources must appear under the answer.
-Streamlit binds to `$PORT`, so Railway passes traffic through without extra settings.
-
-## Step 5: Load the documents into the vector table
+## Step 6: Load the documents into the vector table
 
 The table is not empty. It already holds 3,340 chunks from 88 files in `DATA/`, loaded from this PC.
-The API in the cloud reads the same Neon table, so nothing more is needed.
+The cloud API reads the same Neon table, so nothing more is needed.
 
 Only reload if you change the documents. This command resumes and adds new files only:
 
@@ -129,20 +122,21 @@ Only reload if you change the documents. This command resumes and adds new files
 Use `--wipe` instead of `--skip-existing` to clear the table and start again. That costs Jina calls
 and takes about 25 minutes for the full set.
 
-## Step 6: CI on GitHub Actions
+## Step 7: CI on GitHub Actions
 
 `.github/workflows/ci.yml` runs on every push: it lints with ruff and builds both Docker images.
-Railway redeploys by itself when you push to `main`.
+Render redeploys on every push to `main` when auto deploy is on.
 
 ## Limits you will feel on the free plan
 
-- **Idle sleep.** Railway stops a service after a few minutes without traffic. The first request then waits
-  about 20 to 60 seconds. The UI may time out on the first try; send the question again.
-- **Memory.** Each service gets about 0.5 GB. The API image installs `torch` because of the local fallback
-  embedding model. That model only loads when the Jina API fails, so normal use stays under the limit.
-- **Credit.** The free plan gives $5 of usage a month. If it runs out, services stop until the next month.
+- **Idle sleep.** A free service sleeps after 15 minutes without traffic and takes about a minute to
+  wake. Local files are lost at each sleep, so never store data on the disk.
+- **Instance hours.** One workspace gets 750 free hours a month, shared by both services. Hours count
+  only while a service runs, so the sleep saves them. Two busy services can use up the month early.
+- **Memory.** 512 MB and 0.1 CPU per service. The API image installs `torch` for the local fallback
+  embedding model. That model loads only when the Jina API fails, so normal use stays under the limit.
 - **Neon storage.** The free plan gives 0.5 GB. Each 1024-dimension vector takes about 4 KB, so a few
-  thousand chunks fit easily. Delete and reload the table if you change documents often.
+  thousand chunks fit easily.
 
 ## Local check before you deploy
 

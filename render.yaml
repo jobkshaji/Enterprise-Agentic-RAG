@@ -1,0 +1,59 @@
+# Render blueprint: two free Docker web services from one repo.
+# Render reads this file when you pick "New → Blueprint" and connect the repo.
+# Secrets marked `sync: false` are empty on purpose. Render asks you to fill them
+# in the dashboard during the first deploy, so no secret is ever committed.
+
+services:
+  - type: web
+    name: enterprise-rag-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: NEON_DB_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: JINA_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_FALLBACK_API_KEY
+        sync: false
+      - key: RAG_API_KEY
+        sync: false
+      - key: LOGFIRE_TOKEN
+        sync: false
+      - key: LANGSMITH_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: openai/gpt-oss-120b
+      - key: VECTOR_TABLE
+        value: enterprise_rag
+      - key: LANGSMITH_PROJECT
+        value: rag_scale_test
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "20"
+
+  - type: web
+    name: enterprise-rag-ui
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./ui/Dockerfile
+    dockerContext: .
+    envVars:
+      # Paste the API URL from the dashboard, for example
+      # https://enterprise-rag-api.onrender.com (no trailing slash).
+      - key: BACKEND_URL
+        sync: false
+      # Must be the same value as RAG_API_KEY on the API service.
+      - key: RAG_API_KEY
+        sync: false
+      - key: LOGFIRE_TOKEN
+        sync: false
