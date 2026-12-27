@@ -21,7 +21,10 @@ dependencies = [
     "tenacity==9.1.2",
     "langgraph-checkpoint-postgres==2.0.16",
     "psycopg-pool==3.3.0",
-    "psycopg-binary==3.3.0",
+    # psycopg and psycopg-binary must be the same version. A mismatch breaks
+    # the import on Linux: psycopg_binary._psycopg has no attribute 'ready_c'.
+    "psycopg==3.3.4",
+    "psycopg-binary==3.3.4",
     "slowapi==0.1.9",
     # --- JINA API EMBEDDINGS + LOCAL FALLBACK ---
     "sentence-transformers==3.2.1",
