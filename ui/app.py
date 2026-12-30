@@ -285,7 +285,6 @@ RAGAS_LABELS = {
     "answer_relevancy": "Answer Relevancy",
     "context_precision": "Context Precision",
     "context_recall": "Context Recall",
-    "answer_correctness": "Answer Correctness",
     "tool_correctness": "Tool Correctness",
 }
 
@@ -351,6 +350,9 @@ with tab_eval:
 
         guard_rows = []
         for item in report.get("guardrails_results", []):
+            # Hide guardrail cases that ended with an error (not a real pass/fail).
+            if str(item.get("result", "")).upper() == "ERROR":
+                continue
             guard_rows.append(
                 {
                     "ID": item.get("id"),
