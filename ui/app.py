@@ -94,11 +94,26 @@ with st.sidebar:
 # --- MAIN ---
 st.title("🤖 Enterprise Agentic Assistant")
 
-tab_chat, tab_eval = st.tabs(["💬 Chat", "📊 Evaluation"])
+# Two views. We use a segmented control instead of st.tabs because
+# st.chat_input is pinned to the bottom of the page only when it is called
+# in the main body (not inside a tab or container). With the pinned input,
+# each new answer pushes the chat down and the input box stays visible.
+CHAT_VIEW = "💬 Chat"
+EVAL_VIEW = "📊 Evaluation"
+
+view = st.segmented_control(
+    "View",
+    options=[CHAT_VIEW, EVAL_VIEW],
+    default=CHAT_VIEW,
+    key="view",
+    label_visibility="collapsed",
+)
+if view is None:
+    view = CHAT_VIEW
 
 
-# ================= CHAT TAB =================
-with tab_chat:
+# ================= CHAT VIEW =================
+if view == CHAT_VIEW:
 
     # Display history
     for message in st.session_state.messages:
@@ -368,7 +383,7 @@ def _score_status(score):
     return "🔴 Fix"
 
 
-with tab_eval:
+if view == EVAL_VIEW:
     st.subheader("📊 RAGAS Score")
 
     report_path = os.path.abspath(
