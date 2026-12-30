@@ -12,7 +12,8 @@ __pycache__/
 .env.*
 processed_data/
 DATA/
-evals/
+evals/*
+!evals/report.json
 scripts/
 *.md
 *.log
