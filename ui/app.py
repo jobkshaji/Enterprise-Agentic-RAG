@@ -177,17 +177,84 @@ with tab_chat:
                                 "Authorization": f"Bearer {api_key}",
                             }
 
-                            response = requests.post(
-                                url,
-                                json=payload,
-                                headers=headers,
-                                timeout=60,
-                            )
+                            # Render free instances sleep when idle and need
+                            # 1-3 minutes to wake up. Use a long timeout and
+                            # retry connection errors, timeouts and 502/503/504.
+                            # (Those status codes appear while the server starts.)
+                            REQUEST_TIMEOUT = 180
+                            MAX_ATTEMPTS = 3
+                            RETRY_WAIT_SECONDS = 10
+                            RETRYABLE_STATUS = {502, 503, 504}
 
-                            # Raise an exception for 4xx/5xx responses
-                            response.raise_for_status()
+                            data = None
+                            last_error = None
 
-                            data = response.json()
+                            for attempt in range(1, MAX_ATTEMPTS + 1):
+                                try:
+                                    response = requests.post(
+                                        url,
+                                        json=payload,
+                                        headers=headers,
+                                        timeout=REQUEST_TIMEOUT,
+                                    )
+
+                                    if response.status_code in RETRYABLE_STATUS:
+                                        raise requests.HTTPError(
+                                            f"HTTP {response.status_code}",
+                                            response=response,
+                                        )
+
+                                    # Raise an exception for other 4xx/5xx
+                                    response.raise_for_status()
+
+                                    data = response.json()
+                                    break
+
+                                except requests.RequestException as e:
+                                    last_error = e
+                                    status_code = getattr(
+                                        getattr(e, "response", None),
+                                        "status_code",
+                                        None,
+                                    )
+                                    retryable = (
+                                        isinstance(
+                                            e,
+                                            (
+                                                requests.ConnectionError,
+                                                requests.Timeout,
+                                            ),
+                                        )
+                                        or status_code in RETRYABLE_STATUS
+                                    )
+
+                                    if (
+                                        not retryable
+                                        or attempt == MAX_ATTEMPTS
+                                    ):
+                                        raise
+
+                                    status.update(
+                                        label=(
+                                            "⏳ Server is waking up. "
+                                            "Retrying..."
+                                        ),
+                                        state="running",
+                                        expanded=True,
+                                    )
+                                    st.write(
+                                        "The server is waking up. "
+                                        f"Attempt {attempt} of "
+                                        f"{MAX_ATTEMPTS} failed "
+                                        f"({e}). Retrying in "
+                                        f"{RETRY_WAIT_SECONDS} seconds..."
+                                    )
+                                    time.sleep(RETRY_WAIT_SECONDS)
+
+                            if data is None:
+                                raise last_error or RuntimeError(
+                                    "No response from backend."
+                                )
 
                         # --- SHOW REASONING STEPS ---
                         steps = data.get(
@@ -240,7 +307,11 @@ with tab_chat:
                             state="error",
                         )
 
-                        st.error("Backend Offline.")
+                        st.error(
+                            "The server did not respond in time. "
+                            "It may still be waking up. "
+                            "Please try again in a minute."
+                        )
                         st.stop()
 
                 # --- FINAL ANSWER STREAMING ---
