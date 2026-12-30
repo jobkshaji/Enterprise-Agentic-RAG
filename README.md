@@ -198,6 +198,21 @@ Run in two phases: **Phase 1** collects live responses from the running API; **P
 
 **Score thresholds:** 🟢 ≥ 0.75 ship it · 🟡 0.50–0.75 investigate · 🔴 < 0.50 fix before shipping.
 
+### 📊 RAGAS Score
+
+Score: faithfulness **0.963**, answer relevancy **0.796**, context precision **0.871**, context recall **0.967**, answer correctness **0.596**, tool correctness **1.000**. That is the RAGAS score (15/15 questions scored, judge `openai/gpt-oss-120b`, report from 2026-12-30 in [`evals/report.json`](evals/report.json)).
+
+| Metric | Score | Status |
+|---|---|---|
+| Faithfulness | 0.963 | 🟢 Good |
+| Answer Relevancy | 0.796 | 🟢 Good |
+| Context Precision | 0.871 | 🟢 Good |
+| Context Recall | 0.967 | 🟢 Good |
+| Answer Correctness | 0.596 | 🟡 Check |
+| Tool Correctness | 1.000 | 🟢 Good |
+
+Guardrails: 5/5 correct (TP 3, TN 2, FP 0, FN 0). The UI **Evaluation** tab shows the same scores.
+
 ---
 
 ## 🕵️ Observability

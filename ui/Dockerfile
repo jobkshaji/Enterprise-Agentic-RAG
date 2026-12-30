@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir \
     python-dotenv==1.2.2
 
 COPY ui/ ./ui/
+COPY evals/report.json ./evals/report.json
 COPY .streamlit/ ./.streamlit/
 
 RUN useradd -m appuser && chown -R appuser /app
