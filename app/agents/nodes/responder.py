@@ -54,8 +54,11 @@ def generate_node(state: AgentState):
         - Do not add facts, examples or versions from your own knowledge.
         - If the context has only part of the answer, answer with the part that the context supports. Do not add missing details.
         - Say "The provided documents do not cover this." only when the context has no useful information for the question.
-        - Do not write a summary or lead-in sentence. Start the answer directly with the first step or the first command.
-        - Keep the answer short and direct. Give the steps or commands in order.
+        - Write the answer in full sentences. Put every command inside a sentence and wrap the command in backticks.
+          Good: "Run `kubectl apply -f https://k8s.io/examples/application/job/redis/redis-pod.yaml` to create the Redis pod."
+          Bad: a bare line with only a command and no sentence around it.
+        - Do not write a summary or lead-in sentence like "Here is how to do it". Start directly with the first step, written as a sentence.
+        - Keep the answer short and direct. Give the steps in order, each step in its own sentence.
         - Do not use bold headings. Do not close with a note or a comment unless the context has it as a required step.
 
         TECHNICAL CONTEXT:
