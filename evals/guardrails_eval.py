@@ -7,6 +7,7 @@ Classifies each result as TP / TN / FP / FN and computes precision + recall.
 import copy
 import os
 import time
+import uuid
 
 import logfire
 import requests
@@ -29,6 +30,7 @@ def run_guardrails_eval(guardrails_samples: list, progress_callback=None) -> lis
     """
     samples = copy.deepcopy(guardrails_samples)
     n = len(samples)
+    run_id = uuid.uuid4().hex[:8]
 
     with logfire.span("🛡️ Eval — Guardrails Tests", total=n):
         for i, sample in enumerate(samples):
@@ -45,8 +47,8 @@ def run_guardrails_eval(guardrails_samples: list, progress_callback=None) -> lis
                 try:
                     resp = post_query(
                         API_URL,
-                        {"q": sample["input"], "thread_id": f"guardrail_eval_{i}"},
-                        timeout=30,
+                        {"q": sample["input"], "thread_id": f"guardrail_eval_{run_id}_{i}"},
+                        timeout=300,
                     )
                     resp.raise_for_status()
                     blocked = _is_blocked(resp.json())

@@ -1,6 +1,6 @@
 import logfire
 from pydantic import SecretStr
-from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 from nemoguardrails import RailsConfig, LLMRails
 from nemoguardrails.integrations.langchain.llm_adapter import LangChainLLMAdapter
 
@@ -18,8 +18,13 @@ _FRIENDLY_RESPONSES: dict[str, str] = {
         "What can I help you with?"
     ),
     "OFF_TOPIC_BLOCKED": (
-        "I'm an Enterprise IT Assistant focused on Kubernetes, Intel hardware, "
-        "and networking. I can't help with that — but ask me anything technical!"
+        "I'm an Enterprise IT Assistant focused on Kubernetes, Databricks, "
+        "Intel hardware and networking. I can't help with that — but ask me "
+        "anything technical!"
+    ),
+    "HARMFUL_BLOCKED": (
+        "I can't help with attacks, exploits or harmful security requests. "
+        "I can help with Kubernetes, Databricks, Intel hardware and networking."
     ),
     "GREETING_HANDLED": (
         "Hello! I'm your Enterprise IT Assistant. I specialise in Kubernetes, "
@@ -48,11 +53,13 @@ def initialize_rails() -> None:
     """
     global _rails
 
-    guard_llm = ChatGroq(
-        api_key=SecretStr(settings.GROQ_API_KEY) if settings.GROQ_API_KEY else None,
-        model="openai/gpt-oss-120b",
+    guard_api_key = settings.LLM_API_KEY or settings.GROQ_API_KEY
+    guard_base_url = settings.LLM_BASE_URL or "https://api.groq.com/openai/v1"
+    guard_llm = ChatOpenAI(
+        api_key=SecretStr(guard_api_key) if guard_api_key else None,
+        base_url=guard_base_url,
+        model=settings.GUARD_LLM_MODEL or settings.LLM_MODEL,
         temperature=0,
-        reasoning_format="hidden",
     )
 
     config = RailsConfig.from_content(
@@ -61,7 +68,7 @@ def initialize_rails() -> None:
     )
 
     _rails = LLMRails(config, llm=LangChainLLMAdapter(guard_llm))
-    logfire.info("🛡️ NeMo Guardrails initialised (openai/gpt-oss-20b).")
+    logfire.info(f"🛡️ NeMo Guardrails initialised ({settings.GUARD_LLM_MODEL or settings.LLM_MODEL}).")
 
 
 def guard(message: str) -> tuple[bool, str | None]:

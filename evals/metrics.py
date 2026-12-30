@@ -41,45 +41,90 @@ def _cooldown_sample() -> int:
     return int(os.getenv("JUDGE_COOLDOWN_SAMPLE", "40"))
 GENERAL_BATCH_SIZE = 1  # one sample at a time: abatch_score fires calls concurrently per sample,
 # so batch>1 stacks multiple samples' async calls inside the same second
-CONTEXT_TRUNCATE = 300  # chars per context chunk — reduces single request token count
-CONTEXT_LIMIT = 2  # number of context chunks passed to RAGAS per sample
+CONTEXT_TRUNCATE = None  # None = keep each context chunk in full (no character cut)
+CONTEXT_LIMIT = None  # None = pass all retrieved context chunks to RAGAS per sample
 
 
-def _build_judge():
-    api_key = (
+def _clean_context(text: str) -> str:
+    """Remove the 'CONTENT: ' wrapper, stringified dicts and literal escape codes."""
+    if not isinstance(text, str):
+        return str(text)
+
+    text = text.strip()
+
+    if text.startswith("CONTENT:"):
+        text = text[len("CONTENT:"):]
+
+    if text.lstrip().startswith("{'text':"):
+        text = text.lstrip()[len("{'text':"):].lstrip()
+        text = text.rstrip("}").rstrip()
+        text = text.strip("'\"")
+
+    return (
+        text.replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\t", " ")
+        .strip()
+    )
+
+
+def _judge_keys() -> list:
+    """All judge keys. Use JUDGE_API_KEYS (comma separated) to spread the load."""
+    raw = os.getenv("JUDGE_API_KEYS", "").replace(";", ",").replace("\n", ",")
+    keys = [k.strip() for k in raw.split(",") if k.strip()]
+
+    if keys:
+        return keys
+
+    single = (
         os.getenv("JUDGE_API_KEY")
         or os.getenv("JUDGE_GROQ_API_KEY")
         or os.getenv("GROQ_API_KEY")
     )
 
-    if not api_key:
+    return [single] if single else []
+
+
+def _build_judge():
+    keys = _judge_keys()
+
+    if not keys:
         raise ValueError(
-            "No judge key. Set JUDGE_API_KEY (or JUDGE_GROQ_API_KEY) in .env."
+            "No judge key. Set JUDGE_API_KEYS or JUDGE_API_KEY in .env."
         )
 
-    print(f"🧑‍⚖️ Judge: model={_judge_model()} base_url={_judge_base_url()}")
+    print(
+        f"🧑‍⚖️ Judge: model={_judge_model()} base_url={_judge_base_url()} "
+        f"keys={len(keys)}"
+    )
 
     # Free judges often answer with 429 (rate limit). The OpenAI client retries those
     # by itself when it waits for the time the error asks for.
-    client = AsyncOpenAI(
-        api_key=api_key,
-        base_url=_judge_base_url(),
-        max_retries=int(os.getenv("JUDGE_MAX_RETRIES", "8")),
-        timeout=float(os.getenv("JUDGE_TIMEOUT", "180")),
-    )
+    # Reasoning judges (gpt-oss and other) spend part of max_tokens on thinking.
+    # A small cap makes them stop before the JSON ends, so keep it high.
+    max_tokens = int(os.getenv("JUDGE_MAX_TOKENS", "8192"))
 
-    llm = llm_factory(
-        _judge_model(),
-        provider="openai",
-        client=client
-    )
+    llms = [
+        llm_factory(
+            _judge_model(),
+            provider="openai",
+            client=AsyncOpenAI(
+                api_key=key,
+                base_url=_judge_base_url(),
+                max_retries=int(os.getenv("JUDGE_MAX_RETRIES", "8")),
+                timeout=float(os.getenv("JUDGE_TIMEOUT", "180")),
+            ),
+            max_tokens=max_tokens,
+        )
+        for key in keys
+    ]
 
     embeddings = HuggingFaceEmbeddings(
         model="sentence-transformers/all-MiniLM-L6-v2",
         use_api=False,
     )
 
-    return llm, embeddings
+    return llms, embeddings
 
 
 async def _cooldown(seconds: int, label: str, status_cb=None):
@@ -98,8 +143,8 @@ async def _cooldown(seconds: int, label: str, status_cb=None):
 def _prep_samples(golden_dataset: dict) -> list:
     """
     Returns only samples with actual_response populated.
-    Truncates contexts to CONTEXT_TRUNCATE chars and limits to CONTEXT_LIMIT chunks
-    so a single RAGAS LLM call stays small and fast.
+    Uses the full contexts (no character cut, all chunks) unless CONTEXT_TRUNCATE /
+    CONTEXT_LIMIT are set in this file.
     """
     valid = []
 
@@ -115,9 +160,10 @@ def _prep_samples(golden_dataset: dict) -> list:
             or []
         )
 
+        max_chunks = len(raw_contexts) if CONTEXT_LIMIT is None else CONTEXT_LIMIT
         contexts = [
-            c[:CONTEXT_TRUNCATE]
-            for c in raw_contexts[:CONTEXT_LIMIT]
+            _clean_context(c) if CONTEXT_TRUNCATE is None else _clean_context(c)[:CONTEXT_TRUNCATE]
+            for c in raw_contexts[:max_chunks]
         ]
 
         valid.append({
@@ -126,6 +172,12 @@ def _prep_samples(golden_dataset: dict) -> list:
         })
 
     return valid
+
+
+def _is_daily_limit(err: Exception) -> bool:
+    """True when the provider says the key has used its requests-per-day quota."""
+    text = str(err).lower()
+    return "429" in text and ("per day" in text or "rpd" in text)
 
 
 def _score_df(metric_key: str, samples: list, scores) -> pd.DataFrame:
@@ -145,11 +197,13 @@ async def _batched_score(
     inputs: list,
     samples: list,
     status_cb=None,
-    label: str = ""
+    label: str = "",
+    llms: list | None = None,
 ) -> list:
     """
     Runs abatch_score in chunks of GENERAL_BATCH_SIZE with cooldowns between chunks.
     Keeps bursts small as a conservative rate-limit buffer.
+    When a key is out of daily requests, the batch moves to the next key.
     """
 
     all_scores = []
@@ -167,19 +221,37 @@ async def _batched_score(
                 status_cb
             )
 
-        scores = await metric.abatch_score(batch)
+        attempts = max(1, len(llms or []))
+
+        for attempt in range(attempts):
+            try:
+                scores = await metric.abatch_score(batch)
+                break
+            except Exception as err:
+                if not llms or attempt == attempts - 1 or not _is_daily_limit(err):
+                    raise
+
+                metric.llm = llms[(attempt + 1) % len(llms)]
+
+                if status_cb:
+                    status_cb(
+                        f"🔁 Daily key limit hit on {label} batch {b_idx + 1} "
+                        f"— switching judge key and retrying..."
+                    )
+
         all_scores.extend(scores)
 
     return all_scores
 
 
-async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
+async def run_all_metrics(golden_dataset: dict, status_cb=None, on_result=None) -> dict:
     """
     Runs all 6 experiments. Returns dict keyed by metric name → DataFrame.
     status_cb(message: str) is called for live UI updates.
+    on_result(name, df) is called after each metric, so a caller can save partial work.
     """
 
-    judge_llm, ragas_embeddings = _build_judge()
+    judge_llms, ragas_embeddings = _build_judge()
     samples = _prep_samples(golden_dataset)
 
     if not samples:
@@ -188,6 +260,12 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
         )
 
     results = {}
+
+    def _store(key: str, df: pd.DataFrame) -> None:
+        results[key] = df
+
+        if on_result:
+            on_result(key, df)
 
     with logfire.span(
         "🧪 Eval Phase 2 — All Metrics",
@@ -213,11 +291,12 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
             ]
 
             scores = await _batched_score(
-                Faithfulness(llm=judge_llm),
+                Faithfulness(llm=judge_llms[0]),
                 inputs,
                 samples,
                 status_cb,
-                "Faithfulness"
+                "Faithfulness",
+                llms=judge_llms,
             )
 
             df = _score_df(
@@ -226,7 +305,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
                 scores
             )
 
-            results["faithfulness"] = df
+            _store("faithfulness", df)
 
             logfire.info(
                 "🧪 Faithfulness done",
@@ -258,13 +337,14 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
 
             scores = await _batched_score(
                 AnswerRelevancy(
-                    llm=judge_llm,
+                    llm=judge_llms[1 % len(judge_llms)],
                     embeddings=ragas_embeddings
                 ),
                 inputs,
                 samples,
                 status_cb,
                 "Answer Relevancy",
+                llms=judge_llms,
             )
 
             df = _score_df(
@@ -273,7 +353,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
                 scores
             )
 
-            results["answer_relevancy"] = df
+            _store("answer_relevancy", df)
 
             logfire.info(
                 "🧪 Answer Relevancy done",
@@ -305,11 +385,12 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
             ]
 
             scores = await _batched_score(
-                ContextPrecision(llm=judge_llm),
+                ContextPrecision(llm=judge_llms[2 % len(judge_llms)]),
                 inputs,
                 samples,
                 status_cb,
-                "Context Precision"
+                "Context Precision",
+                llms=judge_llms,
             )
 
             df = _score_df(
@@ -318,7 +399,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
                 scores
             )
 
-            results["context_precision"] = df
+            _store("context_precision", df)
 
             logfire.info(
                 "🧪 Context Precision done",
@@ -350,11 +431,12 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
             ]
 
             scores = await _batched_score(
-                ContextRecall(llm=judge_llm),
+                ContextRecall(llm=judge_llms[3 % len(judge_llms)]),
                 inputs,
                 samples,
                 status_cb,
-                "Context Recall"
+                "Context Recall",
+                llms=judge_llms,
             )
 
             df = _score_df(
@@ -363,7 +445,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
                 scores
             )
 
-            results["context_recall"] = df
+            _store("context_recall", df)
 
             logfire.info(
                 "🧪 Context Recall done",
@@ -396,13 +478,14 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
 
             all_scores = await _batched_score(
                 AnswerCorrectness(
-                    llm=judge_llm,
+                    llm=judge_llms[4 % len(judge_llms)],
                     embeddings=ragas_embeddings
                 ),
                 inputs,
                 samples,
                 status_cb,
                 "Answer Correctness",
+                llms=judge_llms,
             )
 
             df = _score_df(
@@ -411,7 +494,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
                 all_scores
             )
 
-            results["answer_correctness"] = df
+            _store("answer_correctness", df)
 
             logfire.info(
                 "🧪 Answer Correctness done",
@@ -460,7 +543,7 @@ async def run_all_metrics(golden_dataset: dict, status_cb=None) -> dict:
 
             df = pd.DataFrame(tool_rows)
 
-            results["tool_correctness"] = df
+            _store("tool_correctness", df)
 
             logfire.info(
                 "🧪 Tool Correctness done",

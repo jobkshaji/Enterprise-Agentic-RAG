@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     JUDGE_GROQ_API_KEY: str | None = None
     # Groq model id. `openai/gpt-oss-120b` is the id on Groq's API.
     LLM_MODEL: str = "openai/gpt-oss-120b"
+    # Optional OpenAI-compatible endpoint override. When LLM_BASE_URL and
+    # LLM_API_KEY are set, all LLM calls use that provider instead of Groq.
+    LLM_BASE_URL: str | None = None
+    LLM_API_KEY: str | None = None
+    # Model for the guardrails gate. Defaults to LLM_MODEL.
+    GUARD_LLM_MODEL: str | None = None
 
     # --- VECTOR STORE (pgvector inside the Neon database) ---
     VECTOR_TABLE: str = "enterprise_rag"

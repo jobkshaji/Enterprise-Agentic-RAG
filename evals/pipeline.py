@@ -9,6 +9,7 @@ import copy
 import json
 import os
 import time
+import uuid
 
 import logfire
 import requests
@@ -40,9 +41,33 @@ def post_query(url: str, payload: dict, timeout: int = 120) -> requests.Response
         time.sleep(wait)
         resp = requests.post(url, json=payload, headers=_headers(), timeout=timeout)
     return resp
-RESPONSE_TRUNCATE = 300
+RESPONSE_TRUNCATE = None  # None = keep the full answer (no character cut) for the judge
+
+
+def clean_context(text: str) -> str:
+    """Remove the RAG prompt wrapper and the literal escape codes from a context chunk."""
+    if not isinstance(text, str):
+        return str(text)
+
+    text = text.strip()
+
+    if text.startswith("CONTENT:"):
+        text = text[len("CONTENT:"):]
+
+    # Older API builds returned a stringified dict: {'text': '...'}
+    if text.lstrip().startswith("{'text':"):
+        text = text.lstrip()[len("{'text':"):].lstrip()
+        text = text.rstrip("}").rstrip()
+        text = text.strip("'\"")
+
+    return (
+        text.replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\t", " ")
+        .strip()
+    )
 DELAY_BETWEEN_CALLS = 10  # seconds — stays within Groq RPM on the main key
-REQUEST_TIMEOUT = 120  # seconds — guardrails + LangGraph + Groq can take >60s
+REQUEST_TIMEOUT = 300  # seconds — a slow local/remote LLM can take >2 min per answer
 POLL_INTERVAL = 3  # seconds between job status polls
 MAX_POLL_ATTEMPTS = 60  # ~3 minutes max wait per sample
 
@@ -114,6 +139,9 @@ def run_pipeline(golden_dataset: dict, progress_callback=None) -> dict:
     dataset = copy.deepcopy(golden_dataset)
     samples = dataset["rag_samples"]
     n = len(samples)
+    # Unique thread per run. A fixed thread id reuses the old chat history
+    # stored in Postgres, so the planner sees earlier answers and stops searching.
+    run_id = uuid.uuid4().hex[:8]
 
     with logfire.span("🚀 Eval Phase 1 — Live Pipeline", total_samples=n):
         for i, sample in enumerate(samples):
@@ -128,14 +156,18 @@ def run_pipeline(golden_dataset: dict, progress_callback=None) -> dict:
                 domain=sample.get("domain", ""),
             ):
                 try:
-                    data = _fetch_query_result(question, thread_id=f"eval_run_{i}")
+                    data = _fetch_query_result(question, thread_id=f"eval_run_{run_id}_{i}")
 
                     raw_answer = data.get("answer") or ""
                     thought_process = data.get("thought_process") or []
                     sources = data.get("sources") or []
 
-                    sample["actual_response"] = raw_answer[:RESPONSE_TRUNCATE]
-                    sample["actual_contexts"] = sources[:5]
+                    sample["actual_response"] = (
+                        raw_answer if RESPONSE_TRUNCATE is None else raw_answer[:RESPONSE_TRUNCATE]
+                    )
+                    sample["actual_contexts"] = [
+                        clean_context(s) for s in sources[:5]
+                    ]
                     sample["actual_tools_called"] = [detect_tool(thought_process)]
 
                     logfire.info(

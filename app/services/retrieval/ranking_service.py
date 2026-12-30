@@ -40,6 +40,9 @@ class _JinaReranker:
         reranked_docs = []
         for res in results[:top_n]:
             doc_text = res.get("document")
+            # Jina v3 returns each document as {"text": "..."}, not a plain string.
+            if isinstance(doc_text, dict):
+                doc_text = doc_text.get("text") or ""
             if doc_text is None:
                 # Fallback to original index if document text is missing
                 index = res.get("index")

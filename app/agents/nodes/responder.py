@@ -47,7 +47,16 @@ def generate_node(state: AgentState):
 
         prompt = f"""
         You are a Senior Technical Architect.
-        Answer the question using the TECHNICAL CONTEXT provided.
+        Answer the question using ONLY the TECHNICAL CONTEXT provided.
+
+        Rules:
+        - Every command, number, version, URL and name in your answer must come from the TECHNICAL CONTEXT.
+        - Do not add facts, examples or versions from your own knowledge.
+        - If the context has only part of the answer, answer with the part that the context supports. Do not add missing details.
+        - Say "The provided documents do not cover this." only when the context has no useful information for the question.
+        - Do not write a summary or lead-in sentence. Start the answer directly with the first step or the first command.
+        - Keep the answer short and direct. Give the steps or commands in order.
+        - Do not use bold headings. Do not close with a note or a comment unless the context has it as a required step.
 
         TECHNICAL CONTEXT:
         {full_context}
