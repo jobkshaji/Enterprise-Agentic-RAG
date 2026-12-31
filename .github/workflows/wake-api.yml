@@ -1,0 +1,37 @@
+# Wake the free Render API before the 6:00 (IST) cron-job.org window starts.
+#
+# The free Render service sleeps after 15 minutes of no traffic. Its cold start
+# takes about 95 seconds, and cron-job.org stops waiting after 30 seconds. So a
+# cron ping cannot wake the API. This workflow can wait up to 3 minutes per try.
+#
+# GitHub cron times are UTC. 00:20 UTC = 05:50 IST (UTC+5:30).
+# Change "20 0" if your time zone is different.
+
+name: Wake RAG API
+
+on:
+  schedule:
+    - cron: "20 0 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Ping /health until the API is awake
+        run: |
+          url="https://enterprise-rag-api-fuhs.onrender.com/health"
+          for attempt in 1 2 3; do
+            echo "Attempt $attempt at $(date -u +%H:%M:%S) UTC"
+            code=$(curl -sS --max-time 180 -o body.txt -w "%{http_code}" "$url" || true)
+            echo "HTTP code: $code"
+            echo "Body: $(cat body.txt 2>/dev/null)"
+            if [ "$code" = "200" ]; then
+              echo "API is awake."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "API did not answer with 200."
+          exit 1
