@@ -28,7 +28,7 @@ ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 load_dotenv(ENV_PATH)
 logfire.configure(token=os.getenv("LOGFIRE_TOKEN"), service_name="evals")
 
-from evals.metrics import run_all_metrics
+from evals.metrics import run_all_metrics  # noqa: E402
 
 REPORT_PATH = os.path.join(os.path.dirname(__file__), "report.json")
 
