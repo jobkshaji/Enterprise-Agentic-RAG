@@ -1,6 +1,6 @@
 # One-off test: does the scheduled trigger start a workflow, and does the
 # frozen Render API wake up and answer after 15 minutes of sleep?
-# Runs at 06:30 UTC (12:00 IST) and again at 06:40 UTC (12:10 IST) on Jan 1 2027.
+# Runs at 07:00 UTC (12:30 IST) and again at 07:10 UTC (12:40 IST) on Jan 1 2027.
 #
 # After the test, check the Actions page for this workflow and look for
 # Event: schedule. Read the step log for HTTP codes. Then delete this file.
@@ -9,7 +9,7 @@ name: Test Schedule
 
 on:
   schedule:
-    - cron: "30,40 6 * * *"   # 12:00 and 12:10 IST on Jan 1 2027
+    - cron: "0,10 7 * * *"   # 12:30 and 12:40 IST on Jan 1 2027
   workflow_dispatch: {}
 
 jobs:
