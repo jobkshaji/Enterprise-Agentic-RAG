@@ -1,0 +1,51 @@
+# One-off test: does the scheduled trigger start a workflow, and does the
+# frozen Render API wake up and answer after 15 minutes of sleep?
+# Runs at 06:30 UTC (12:00 IST) and again at 06:40 UTC (12:10 IST) on Jan 1 2027.
+#
+# After the test, check the Actions page for this workflow and look for
+# Event: schedule. Read the step log for HTTP codes. Then delete this file.
+
+name: Test Schedule
+
+on:
+  schedule:
+    - cron: "30,40 6 * * *"   # 12:00 and 12:10 IST on Jan 1 2027
+  workflow_dispatch: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Ping /health until the API is awake
+        run: |
+          url="https://enterprise-rag-api-fuhs.onrender.com/health"
+          start=$(date +%s)
+          deadline=240
+          attempt=0
+          while true; do
+            attempt=$((attempt + 1))
+            echo "Attempt $attempt at $(date -u +%H:%M:%S) UTC"
+            code=$(curl -sS --max-time 180 -o body.txt -w "%{http_code}" "$url" || true)
+            echo "HTTP code: $code"
+            echo "Body: $(head -c 200 body.txt 2>/dev/null)"
+            if [ "$code" = "200" ]; then
+              echo "API is awake and answered after $(( $(date +%s) - start ))s."
+              exit 0
+            fi
+            case "$code" in
+              502|503|504)
+                echo "Render is still booting (HTTP $code)."
+                ;;
+              *)
+                echo "Unexpected answer: HTTP $code."
+                ;;
+            esac
+            elapsed=$(( $(date +%s) - start ))
+            if [ "$elapsed" -ge "$deadline" ]; then
+              echo "API did not answer with 200 after ${elapsed}s."
+              exit 1
+            fi
+            echo "Waiting 15s... (${elapsed}s of ${deadline}s used)"
+            sleep 15
+          done
