@@ -8,15 +8,12 @@
 # The requests also send browser-like headers, because Render held the request
 # and woke the API for a browser load, but not for a plain curl load.
 #
-# GitHub cron times are UTC. 00:20 UTC = 05:50 IST (UTC+5:30).
-# Change "20 0" if your time zone is different.
+# This workflow has no timer of its own. Start it from outside GitHub
+# (for example cron-job.org) with a workflow_dispatch API call.
 
 name: Wake RAG API
 
 on:
-  schedule:
-    - cron: "20 0 * * *"   # 5:50 IST
-    - cron: "32 0 * * *"   # 6:02 IST (backup)
   workflow_dispatch: {}
 
 jobs:
